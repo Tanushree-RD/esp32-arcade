@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ultimate Tic-Tac-Toe</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .uttt-wrap {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .meta-board {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    width: min(92vw, 390px);
+    aspect-ratio: 1;
+    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+  }
+  .mini-board {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    padding: 4px;
+    background: var(--bg);
+    border: 2px solid var(--border);
+    border-radius: 9px;
+    position: relative;
+    transition: border-color 0.2s, box-shadow 0.2s, opacity 0.2s;
+  }
+  .mini-board.playable {
+    border-color: var(--ok);
+    box-shadow: 0 0 12px rgba(102, 184, 92, 0.35);
+    background: var(--surface-2);
+  }
+  .mini-board.dim { opacity: 0.55; }
+  .mini-cell {
+    background: var(--surface-2);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 900;
+    font-size: clamp(13px, 4vw, 18px);
+    cursor: pointer;
+    user-select: none;
+  }
+  .mini-cell.x { color: var(--p1); }
+  .mini-cell.o { color: var(--p2); }
+  .mini-cell.last { outline: 1.5px solid #fff; }
+  .mini-win-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(32px, 11vw, 52px);
+    font-weight: 900;
+    pointer-events: none;
+    backdrop-filter: blur(1px);
+  }
+  .mini-win-overlay.x { background: rgba(0, 229, 255, 0.2); color: var(--p1); text-shadow: 0 0 14px var(--p1); }
+  .mini-win-overlay.o { background: rgba(255, 46, 126, 0.22); color: var(--p2); text-shadow: 0 0 14px var(--p2); }
+  .mini-win-overlay.d { background: rgba(138, 149, 184, 0.18); color: var(--muted); }
+  .legend { font-size: 12px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div id="status" class="status-banner">Connecting...</div>
+    <div class="uttt-wrap">
+      <div id="meta" class="meta-board"></div>
+      <div id="hint" class="legend">Green border = valid board(s) for current turn</div>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const LINES = [
+  [0,1,2],[3,4,5],[6,7,8],
+  [0,3,6],[1,4,7],[2,5,8],
+  [0,4,8],[2,4,6]
+];
+
+let micro, macro, turn, activeBoard, over, lastMove;
+
+function checkWinner(arr) {
+  for (const [a,b,c] of LINES) {
+    if (arr[a] && arr[a] !== 'D' && arr[a] === arr[b] && arr[a] === arr[c]) return arr[a];
+  }
+  if (arr.every(v => v !== '')) return 'D';
+  return '';
+}
+
+function resetGame() {
+  micro = Array.from({ length: 9 }, () => Array(9).fill(''));
+  macro = Array(9).fill('');
+  turn = 'P1';
+  activeBoard = -1;
+  over = false;
+  lastMove = null;
+  render();
+}
+
+function applyMove(b, c, playerRole) {
+  if (over || playerRole !== turn) return false;
+  if (activeBoard !== -1 && activeBoard !== b) return false;
+  if (macro[b] !== '' || micro[b][c] !== '') return false;
+
+  const sym = playerRole === 'P1' ? 'X' : 'O';
+  micro[b][c] = sym;
+  lastMove = [b, c];
+
+  const mw = checkWinner(micro[b]);
+  if (mw) {
+    macro[b] = mw;
+    SFX.goal();
+  } else {
+    SFX.place();
+  }
+
+  const metaWin = checkWinner(macro);
+  if (metaWin) {
+    over = true;
+    render();
+    const role = ArcadeWS.role();
+    if (metaWin === 'D') {
+      SFX.miss();
+      if (role === 'P1') ArcadeWS.score('DRAW');
+      ArcadeWS.showResult('DRAW!', 'Ultimate board ended in a tie.');
+    } else {
+      const winnerRole = metaWin === 'X' ? 'P1' : 'P2';
+      if (role === winnerRole) SFX.win(); else SFX.lose();
+      if (role === 'P1') ArcadeWS.score(winnerRole);
+      ArcadeWS.showResult(role === winnerRole ? 'VICTORY!' : (role === 'SPEC' ? `${winnerRole} WINS!` : 'DEFEAT'),
+        `${winnerRole} (${metaWin}) conquered the meta-board!`);
+    }
+    return true;
+  }
+
+  activeBoard = macro[c] === '' ? c : -1;
+  turn = turn === 'P1' ? 'P2' : 'P1';
+  render();
+  return true;
+}
+
+function render() {
+  const statusEl = document.getElementById('status');
+  const role = ArcadeWS.role();
+  const sym = turn === 'P1' ? 'X' : 'O';
+
+  if (over) {
+    statusEl.className = 'status-banner ok';
+    statusEl.textContent = 'Match Complete';
+  } else {
+    statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+    statusEl.textContent = role === turn
+      ? `YOUR TURN (${sym}) — ${activeBoard === -1 ? 'ANY BOARD' : 'BOARD #' + (activeBoard + 1)}`
+      : `${turn} (${sym}) THINKING...`;
+  }
+
+  const metaEl = document.getElementById('meta');
+  metaEl.innerHTML = '';
+  for (let b = 0; b < 9; b++) {
+    const mb = document.createElement('div');
+    const playable = !over && macro[b] === '' && (activeBoard === -1 || activeBoard === b);
+    mb.className = 'mini-board' + (playable ? ' playable' : (macro[b] === '' && !over ? ' dim' : ''));
+
+    for (let c = 0; c < 9; c++) {
+      const cell = document.createElement('div');
+      const v = micro[b][c];
+      cell.className = 'mini-cell' + (v === 'X' ? ' x' : v === 'O' ? ' o' : '');
+      if (lastMove && lastMove[0] === b && lastMove[1] === c) cell.classList.add('last');
+      cell.textContent = v;
+      cell.onclick = () => {
+        if (role !== turn || !playable || v !== '') return;
+        if (applyMove(b, c, role)) {
+          ArcadeWS.move({ b, c });
+        }
+      };
+      mb.appendChild(cell);
+    }
+
+    if (macro[b] !== '') {
+      const ov = document.createElement('div');
+      ov.className = 'mini-win-overlay ' + macro[b].toLowerCase();
+      ov.textContent = macro[b] === 'D' ? '—' : macro[b];
+      mb.appendChild(ov);
+    }
+    metaEl.appendChild(mb);
+  }
+}
+
+ArcadeWS.init('uttt', {
+  onWelcome: () => render(),
+  onRoom: () => render(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    if (typeof msg.b === 'number' && typeof msg.c === 'number') {
+      applyMove(msg.b, msg.c, msg.from);
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

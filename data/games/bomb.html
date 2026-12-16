@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Bomb Pass</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .bomb-stage {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+  }
+  .bomb-orb {
+    width: min(64vw, 240px);
+    height: min(64vw, 240px);
+    border-radius: 50%;
+    border: 4px solid var(--border);
+    background: radial-gradient(circle at 35% 30%, #2b3556, #0b0e18 70%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    position: relative;
+    transition: transform 0.08s, box-shadow 0.15s, border-color 0.15s;
+    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.55);
+  }
+  .bomb-orb:active:not(.disabled) { transform: scale(0.93); }
+  .bomb-orb.mine {
+    border-color: var(--danger);
+    background: radial-gradient(circle at 35% 30%, #661428, #19070d 75%);
+    box-shadow: 0 0 38px rgba(255, 59, 92, 0.55);
+  }
+  .bomb-orb.safe {
+    border-color: var(--ok);
+    background: radial-gradient(circle at 35% 30%, #10492b, #071911 75%);
+    box-shadow: 0 0 24px rgba(0, 230, 118, 0.25);
+  }
+  .bomb-orb.disabled { cursor: default; }
+  .bomb-svg { width: 84px; height: 84px; }
+  .bomb-cta {
+    font-size: 17px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .meta-info {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .lvl-bars {
+    display: flex;
+    gap: 6px;
+  }
+  .lbar {
+    width: 28px;
+    height: 8px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    transition: background 0.12s, box-shadow 0.12s;
+  }
+  .lbar.on { background: var(--warn); box-shadow: 0 0 10px var(--warn); border-color: var(--warn); }
+  .lbar.hot { background: var(--danger); box-shadow: 0 0 12px var(--danger); border-color: var(--danger); }
+</style>
+</head>
+<body>
+<div class="app" id="app-root">
+  <main class="main">
+    <div id="status" class="status-banner">Connecting...</div>
+
+    <div class="bomb-stage">
+      <div class="lvl-bars" id="lvl-bars">
+        <div class="lbar"></div><div class="lbar"></div><div class="lbar"></div><div class="lbar"></div><div class="lbar"></div>
+      </div>
+
+      <button id="bomb-btn" class="bomb-orb disabled" type="button">
+        <svg class="bomb-svg" viewBox="0 0 64 64" fill="none">
+          <circle cx="29" cy="37" r="19" fill="#181d2f" stroke="#eef2ff" stroke-width="2.5"/>
+          <path d="M39 21l6-6" stroke="#ffbe0b" stroke-width="3" stroke-linecap="round"/>
+          <circle id="spark" cx="47" cy="13" r="4.5" fill="#ff3b5c"/>
+          <path d="M21 29c2-4 6-6 10-6" stroke="rgba(255,255,255,0.4)" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        <div id="bomb-cta" class="bomb-cta">READY</div>
+      </button>
+
+      <div id="passes" class="meta-info">Passes: 0 | ESP32 Hidden Timer</div>
+      <button id="start-btn" class="btn btn-primary" type="button">ARM BOMB</button>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+let active = false;
+let holder = '';
+let passes = 0;
+let shakeTimer = null;
+
+const appRoot = document.getElementById('app-root');
+const statusEl = document.getElementById('status');
+const bombBtn = document.getElementById('bomb-btn');
+const bombCta = document.getElementById('bomb-cta');
+const startBtn = document.getElementById('start-btn');
+const passesEl = document.getElementById('passes');
+const sparkEl = document.getElementById('spark');
+const bars = Array.from(document.querySelectorAll('.lbar'));
+
+function setLevel(lvl) {
+  bars.forEach((b, i) => {
+    b.className = 'lbar' + (i < lvl ? (lvl >= 4 ? ' hot' : ' on') : '');
+  });
+}
+
+function pulseShake(lvl) {
+  appRoot.classList.remove('shake');
+  if (lvl >= 3) {
+    void appRoot.offsetWidth;
+    appRoot.classList.add('shake');
+    clearTimeout(shakeTimer);
+    shakeTimer = setTimeout(() => appRoot.classList.remove('shake'), lvl >= 5 ? 320 : 180);
+  }
+}
+
+function updateView() {
+  const role = ArcadeWS.role();
+  const room = ArcadeWS.room();
+  const bothOn = room.p1 && room.p2;
+
+  passesEl.textContent = `Passes: ${passes} | ESP32 Hidden Timer`;
+
+  if (!active) {
+    bombBtn.className = 'bomb-orb disabled';
+    bombCta.textContent = 'IDLE';
+    setLevel(0);
+    appRoot.classList.remove('shake');
+    startBtn.style.display = ArcadeWS.isPlayer() ? '' : 'none';
+    startBtn.disabled = !bothOn;
+    statusEl.className = 'status-banner';
+    statusEl.textContent = bothOn ? 'Tap ARM BOMB to start round!' : 'Waiting for both players...';
+    return;
+  }
+
+  startBtn.style.display = 'none';
+  const isMine = holder === role;
+  if (isMine) {
+    bombBtn.className = 'bomb-orb mine';
+    bombCta.textContent = 'TAP TO PASS!';
+    statusEl.className = 'status-banner turn-p2';
+    statusEl.textContent = 'YOU HAVE THE BOMB — PASS IT!';
+  } else {
+    bombBtn.className = 'bomb-orb safe disabled';
+    bombCta.textContent = `${holder} HAS IT`;
+    statusEl.className = 'status-banner ok';
+    statusEl.textContent = `${holder} is holding the ticking bomb...`;
+  }
+}
+
+bombBtn.onclick = () => {
+  if (!active || holder !== ArcadeWS.role()) return;
+  SFX.place();
+  ArcadeWS.send({ t: 'bomb_pass' });
+};
+
+startBtn.onclick = () => {
+  if (!ArcadeWS.isPlayer() || active) return;
+  SFX.click();
+  ArcadeWS.send({ t: 'bomb_start' });
+};
+
+ArcadeWS.init('bomb', {
+  onWelcome: () => updateView(),
+  onRoom: () => updateView(),
+  onRematchGo: () => {
+    active = false;
+    passes = 0;
+    updateView();
+    if (ArcadeWS.role() === 'P1') {
+      ArcadeWS.send({ t: 'bomb_start' });
+    }
+  },
+  onMessage: (msg) => {
+    if (msg.t === 'bomb_state') {
+      active = !!msg.active;
+      holder = msg.holder || '';
+      passes = msg.passes || 0;
+      updateView();
+    } else if (msg.t === 'bomb_beep') {
+      const lvl = msg.lvl || 1;
+      SFX.beep(lvl);
+      setLevel(lvl);
+      sparkEl.setAttribute('r', String(3 + lvl * 1.4));
+      if (holder === ArcadeWS.role() || lvl >= 4) pulseShake(lvl);
+    } else if (msg.t === 'bomb_boom') {
+      active = false;
+      appRoot.classList.remove('shake');
+      setLevel(5);
+      SFX.boom();
+      const role = ArcadeWS.role();
+      const won = msg.winner === role;
+      setTimeout(() => { if (won) SFX.win(); else if (ArcadeWS.isPlayer()) SFX.lose(); }, 450);
+      ArcadeWS.showResult(
+        role === 'SPEC' ? `${msg.winner} WINS!` : (won ? 'SURVIVED!' : 'KABOOM!'),
+        `${msg.loser} held the bomb too long (${msg.passes} passes).`
+      );
+      updateView();
+    }
+  }
+});
+
+updateView();
+</script>
+</body>
+</html>

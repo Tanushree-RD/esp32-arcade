@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Dots & Boxes</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .dab-scores {
+    width: min(90vw, 350px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .dbox {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    display: flex;
+    justify-content: space-between;
+    font-weight: 800;
+    font-size: 14px;
+  }
+  .dbox.p1 { color: var(--p1); border-color: rgba(0,229,255,0.45); }
+  .dbox.p2 { color: var(--p2); border-color: rgba(255,46,126,0.45); }
+  .dab-svg {
+    width: min(90vw, 350px);
+    height: min(90vw, 350px);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 10px;
+  }
+  .edge-hit { cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Connecting...</div>
+    <div class="dab-scores">
+      <div class="dbox p1"><span>P1 BOXES</span><span id="bs1">0</span></div>
+      <div class="dbox p2"><span>P2 BOXES</span><span id="bs2">0</span></div>
+    </div>
+    <svg id="board" class="dab-svg" viewBox="0 0 320 320"></svg>
+    <div style="font-size:12px;color:var(--muted)">Complete a box to score and earn an extra turn!</div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const DOTS = 5;
+const BOXES = 4;
+const PAD = 32;
+const STEP = (320 - PAD * 2) / BOXES;
+
+let hEdges, vEdges, boxes, turn, scores, over, lastEdge;
+
+function resetGame() {
+  hEdges = Array.from({ length: DOTS }, () => Array(BOXES).fill(''));
+  vEdges = Array.from({ length: BOXES }, () => Array(DOTS).fill(''));
+  boxes = Array.from({ length: BOXES }, () => Array(BOXES).fill(''));
+  turn = 'P1';
+  scores = { P1: 0, P2: 0 };
+  over = false;
+  lastEdge = null;
+  render();
+}
+
+function isBoxClosed(r, c) {
+  return hEdges[r][c] && hEdges[r + 1][c] && vEdges[r][c] && vEdges[r][c + 1];
+}
+
+function applyEdge(kind, r, c, playerRole) {
+  if (over || playerRole !== turn) return false;
+  const arr = kind === 'h' ? hEdges : vEdges;
+  if (arr[r][c]) return false;
+
+  arr[r][c] = playerRole;
+  lastEdge = { kind, r, c };
+
+  let gained = 0;
+  for (let br = 0; br < BOXES; br++) {
+    for (let bc = 0; bc < BOXES; bc++) {
+      if (!boxes[br][bc] && isBoxClosed(br, bc)) {
+        boxes[br][bc] = playerRole;
+        scores[playerRole]++;
+        gained++;
+      }
+    }
+  }
+
+  if (gained > 0) SFX.goal();
+  else {
+    SFX.place();
+    turn = turn === 'P1' ? 'P2' : 'P1';
+  }
+
+  if (scores.P1 + scores.P2 === BOXES * BOXES) {
+    over = true;
+    render();
+    const role = ArcadeWS.role();
+    let winner = 'DRAW';
+    if (scores.P1 > scores.P2) winner = 'P1';
+    else if (scores.P2 > scores.P1) winner = 'P2';
+    if (winner === 'DRAW') SFX.miss();
+    else if (role === winner) SFX.win();
+    else if (ArcadeWS.isPlayer()) SFX.lose();
+    if (role === 'P1') ArcadeWS.score(winner);
+    const title = winner === 'DRAW' ? 'DRAW!' : (role === winner ? 'VICTORY!' : (role === 'SPEC' ? `${winner} WINS!` : 'DEFEAT'));
+    ArcadeWS.showResult(title, `P1: ${scores.P1} boxes | P2: ${scores.P2} boxes`);
+    return true;
+  }
+
+  render();
+  return true;
+}
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+function render() {
+  const role = ArcadeWS.role();
+  const statusEl = document.getElementById('status');
+  statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+  statusEl.textContent = over ? 'Match Complete' : (role === turn ? 'YOUR TURN — DRAW A LINE' : `${turn} IS THINKING...`);
+
+  document.getElementById('bs1').textContent = scores.P1;
+  document.getElementById('bs2').textContent = scores.P2;
+
+  const svg = document.getElementById('board');
+  svg.innerHTML = '';
+
+  // Boxes
+  for (let r = 0; r < BOXES; r++) {
+    for (let c = 0; c < BOXES; c++) {
+      const owner = boxes[r][c];
+      if (!owner) continue;
+      const x = PAD + c * STEP + 4;
+      const y = PAD + r * STEP + 4;
+      svg.appendChild(svgEl('rect', {
+        x, y, width: STEP - 8, height: STEP - 8, rx: 8,
+        fill: owner === 'P1' ? 'rgba(239,83,80,0.22)' : 'rgba(66,165,245,0.22)'
+      }));
+      const txt = svgEl('text', {
+        x: PAD + (c + 0.5) * STEP,
+        y: PAD + (r + 0.5) * STEP + 6,
+        'text-anchor': 'middle',
+        fill: owner === 'P1' ? '#EF5350' : '#42A5F5',
+        'font-size': '18',
+        'font-weight': '900'
+      });
+      txt.textContent = owner;
+      svg.appendChild(txt);
+    }
+  }
+
+  // Horizontal edges
+  for (let r = 0; r < DOTS; r++) {
+    for (let c = 0; c < BOXES; c++) {
+      const x1 = PAD + c * STEP, x2 = PAD + (c + 1) * STEP, y = PAD + r * STEP;
+      const owner = hEdges[r][c];
+      const isLast = lastEdge && lastEdge.kind === 'h' && lastEdge.r === r && lastEdge.c === c;
+      svg.appendChild(svgEl('line', {
+        x1, y1: y, x2, y2: y,
+        stroke: owner ? (owner === 'P1' ? '#EF5350' : '#42A5F5') : 'var(--border)',
+        'stroke-width': owner ? (isLast ? 7 : 5) : 3,
+        'stroke-linecap': 'round'
+      }));
+      if (!owner) {
+        const hit = svgEl('line', { x1, y1: y, x2, y2: y, stroke: 'transparent', 'stroke-width': 24, class: 'edge-hit' });
+        hit.onclick = () => {
+          if (role !== turn || over) return;
+          if (applyEdge('h', r, c, role)) ArcadeWS.move({ k: 'h', r, c });
+        };
+        svg.appendChild(hit);
+      }
+    }
+  }
+
+  // Vertical edges
+  for (let r = 0; r < BOXES; r++) {
+    for (let c = 0; c < DOTS; c++) {
+      const x = PAD + c * STEP, y1 = PAD + r * STEP, y2 = PAD + (r + 1) * STEP;
+      const owner = vEdges[r][c];
+      const isLast = lastEdge && lastEdge.kind === 'v' && lastEdge.r === r && lastEdge.c === c;
+      svg.appendChild(svgEl('line', {
+        x1: x, y1, x2: x, y2,
+        stroke: owner ? (owner === 'P1' ? '#EF5350' : '#42A5F5') : 'var(--border)',
+        'stroke-width': owner ? (isLast ? 7 : 5) : 3,
+        'stroke-linecap': 'round'
+      }));
+      if (!owner) {
+        const hit = svgEl('line', { x1: x, y1, x2: x, y2, stroke: 'transparent', 'stroke-width': 24, class: 'edge-hit' });
+        hit.onclick = () => {
+          if (role !== turn || over) return;
+          if (applyEdge('v', r, c, role)) ArcadeWS.move({ k: 'v', r, c });
+        };
+        svg.appendChild(hit);
+      }
+    }
+  }
+
+  // Dots
+  for (let r = 0; r < DOTS; r++) {
+    for (let c = 0; c < DOTS; c++) {
+      svg.appendChild(svgEl('circle', {
+        cx: PAD + c * STEP, cy: PAD + r * STEP, r: 5.5, fill: 'var(--text)'
+      }));
+    }
+  }
+}
+
+ArcadeWS.init('dots', {
+  onWelcome: () => render(),
+  onRoom: () => render(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    if ((msg.k === 'h' || msg.k === 'v') && typeof msg.r === 'number' && typeof msg.c === 'number') {
+      applyEdge(msg.k, msg.r, msg.c, msg.from);
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

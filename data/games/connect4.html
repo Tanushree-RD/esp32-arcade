@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Connect Four</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .c4-wrap {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .c4-board {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 6px;
+    width: min(94vw, 390px);
+    background: #1565C0;
+    padding: 10px;
+    border-radius: 18px;
+    border: 4px solid #0D47A1;
+    box-shadow: 0 8px 0 #0D47A1;
+  }
+  .c4-cell {
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--bg);
+    border: 2px solid #0D47A1;
+    position: relative;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .disc {
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    animation: dropIn 0.28s cubic-bezier(0.22, 1.25, 0.45, 1);
+  }
+  .disc.p1 {
+    background: radial-gradient(circle at 35% 30%, #80f3ff, var(--p1));
+    box-shadow: 0 0 10px rgba(0,229,255,0.5);
+  }
+  .disc.p2 {
+    background: radial-gradient(circle at 35% 30%, #ff85b3, var(--p2));
+    box-shadow: 0 0 10px rgba(255,46,126,0.5);
+  }
+  .disc.win {
+    outline: 3px solid #fff;
+    box-shadow: 0 0 18px #fff;
+    transform: scale(1.06);
+  }
+  @keyframes dropIn {
+    from { transform: translateY(var(--drop, -240%)); }
+    to { transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div id="status" class="status-banner">Connecting...</div>
+    <div class="c4-wrap">
+      <div id="c4-board" class="c4-board"></div>
+      <div style="font-size:12px;color:var(--muted)">Tap any column to drop a disc</div>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const ROWS = 6, COLS = 7;
+let board, turn, over, winCells, lastCell;
+
+function resetGame() {
+  board = Array.from({ length: ROWS }, () => Array(COLS).fill(''));
+  turn = 'P1';
+  over = false;
+  winCells = [];
+  lastCell = null;
+  render();
+}
+
+function findWin(player) {
+  const dirs = [[0,1],[1,0],[1,1],[1,-1]];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (board[r][c] !== player) continue;
+      for (const [dr, dc] of dirs) {
+        const line = [[r, c]];
+        for (let k = 1; k < 4; k++) {
+          const rr = r + dr * k, cc = c + dc * k;
+          if (rr < 0 || rr >= ROWS || cc < 0 || cc >= COLS || board[rr][cc] !== player) break;
+          line.push([rr, cc]);
+        }
+        if (line.length === 4) return line;
+      }
+    }
+  }
+  return null;
+}
+
+function dropDisc(col, playerRole) {
+  if (over || playerRole !== turn) return false;
+  let targetRow = -1;
+  for (let r = ROWS - 1; r >= 0; r--) {
+    if (!board[r][col]) { targetRow = r; break; }
+  }
+  if (targetRow === -1) return false;
+
+  board[targetRow][col] = playerRole;
+  lastCell = [targetRow, col];
+  SFX.place();
+
+  const line = findWin(playerRole);
+  if (line) {
+    over = true;
+    winCells = line;
+    render();
+    const role = ArcadeWS.role();
+    if (role === playerRole) SFX.win();
+    else if (ArcadeWS.isPlayer()) SFX.lose();
+    if (role === 'P1') ArcadeWS.score(playerRole);
+    ArcadeWS.showResult(
+      role === 'SPEC' ? `${playerRole} WINS!` : (role === playerRole ? 'CONNECT FOUR!' : 'DEFEAT'),
+      `${playerRole} connected 4 discs!`
+    );
+    return true;
+  }
+
+  if (board[0].every(Boolean)) {
+    over = true;
+    render();
+    SFX.miss();
+    if (ArcadeWS.role() === 'P1') ArcadeWS.score('DRAW');
+    ArcadeWS.showResult('DRAW!', 'The 7x6 board is completely full.');
+    return true;
+  }
+
+  turn = turn === 'P1' ? 'P2' : 'P1';
+  render();
+  return true;
+}
+
+function render() {
+  const role = ArcadeWS.role();
+  const statusEl = document.getElementById('status');
+  statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+  statusEl.textContent = over ? 'Match Complete' : (role === turn ? 'YOUR TURN — TAP A COLUMN' : `${turn} IS DROPPING...`);
+
+  const grid = document.getElementById('c4-board');
+  grid.innerHTML = '';
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'c4-cell';
+      const v = board[r][c];
+      if (v) {
+        const d = document.createElement('div');
+        d.className = 'disc ' + v.toLowerCase();
+        if (lastCell && lastCell[0] === r && lastCell[1] === c) {
+          d.style.setProperty('--drop', `${-(r + 1) * 115}%`);
+        } else {
+          d.style.animation = 'none';
+        }
+        if (winCells.some(([wr, wc]) => wr === r && wc === c)) d.classList.add('win');
+        cell.appendChild(d);
+      }
+      cell.onclick = () => {
+        if (role !== turn || over) return;
+        if (dropDisc(c, role)) ArcadeWS.move({ c });
+      };
+      grid.appendChild(cell);
+    }
+  }
+}
+
+ArcadeWS.init('connect4', {
+  onWelcome: () => render(),
+  onRoom: () => render(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    if (typeof msg.c === 'number') dropDisc(msg.c, msg.from);
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

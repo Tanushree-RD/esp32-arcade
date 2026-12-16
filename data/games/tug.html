@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Laser Tug-of-War</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .tug-arena {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 0;
+  }
+  canvas {
+    width: min(86vw, 310px);
+    height: min(48dvh, 330px);
+    background: #111827;
+    border: 4px solid var(--border);
+    border-radius: 20px;
+    touch-action: none;
+  }
+  .mash-btn {
+    width: min(88vw, 340px);
+    height: 110px;
+    border-radius: 22px;
+    border: 3px solid var(--p1-lip);
+    border-bottom: 8px solid var(--p1-lip);
+    background: var(--p1);
+    color: #fff;
+    font-size: 26px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    touch-action: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+    transition: transform 0.04s, border-bottom-width 0.04s;
+  }
+  .mash-btn.p2 {
+    background: var(--p2);
+    border-color: var(--p2-lip);
+  }
+  .mash-btn:active { transform: translateY(4px); border-bottom-width: 3px; }
+</style>
+</head>
+<body>
+<div class="app" id="root">
+  <main class="main">
+    <div id="status" class="status-banner">Waiting for players...</div>
+    <div class="tug-arena">
+      <canvas id="cv" width="300" height="320"></canvas>
+      <button id="mash" class="mash-btn" type="button">TAP FAST! ⚡</button>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const mashBtn = document.getElementById('mash');
+const statusEl = document.getElementById('status');
+const root = document.getElementById('root');
+
+// pos in [-100..100]: +100 = P1 pushes beam all the way into P2's zone (P1 wins)
+let pos = 0, running = false, over = false, myTaps = 0, pendingTapSend = 0, lastSync = 0;
+
+function resetGame() {
+  pos = 0;
+  running = false;
+  over = false;
+  myTaps = 0;
+  pendingTapSend = 0;
+  root.classList.remove('shake');
+  draw();
+  maybeStart();
+}
+
+function maybeStart() {
+  const r = ArcadeWS.room();
+  const role = ArcadeWS.role();
+  mashBtn.classList.toggle('p2', role === 'P2');
+  mashBtn.disabled = !ArcadeWS.isPlayer();
+  if (role === 'P1' && r.p1 && r.p2 && !running && !over) {
+    running = true;
+    ArcadeWS.move({ op: 'go' });
+  }
+  updateStatus();
+}
+
+function updateStatus() {
+  if (over) return;
+  if (!running) {
+    statusEl.className = 'status-banner';
+    statusEl.textContent = 'Waiting for both players...';
+  } else {
+    const role = ArcadeWS.role();
+    statusEl.className = 'status-banner ' + (role === 'P2' ? 'turn-p2' : 'turn-p1');
+    statusEl.textContent = role === 'SPEC' ? 'PLASMA BEAM CLASH!' : 'MASH TO PUSH THE BEAM INTO ENEMY ZONE!';
+  }
+}
+
+function finishGame(winner) {
+  if (over) return;
+  over = true;
+  running = false;
+  root.classList.remove('shake');
+  const role = ArcadeWS.role();
+  if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+  SFX.vibe([80, 40, 120]);
+  if (role === 'P1') {
+    ArcadeWS.move({ op: 'end', w: winner });
+    ArcadeWS.score(winner);
+  }
+  ArcadeWS.showResult(
+    role === 'SPEC' ? `${winner} WINS!` : (role === winner ? 'OVERPOWERED!' : 'BLASTED!'),
+    `${winner} pushed the plasma core across the line! (${myTaps} taps)`
+  );
+}
+
+function applyPush(delta) {
+  pos = Math.max(-100, Math.min(100, pos + delta));
+  if (Math.abs(pos) >= 65) root.classList.add('shake');
+  else root.classList.remove('shake');
+  if (pos >= 100) finishGame('P1');
+  else if (pos <= -100) finishGame('P2');
+}
+
+function draw() {
+  const W = 300, H = 320;
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, W, H);
+
+  // Flip view for P2 so both players always push UPWARD from the bottom!
+  const flip = ArcadeWS.role() === 'P2';
+  const norm = (flip ? -pos : pos) / 100; // +1 = top (win), -1 = bottom (lose)
+  const coreY = H / 2 - norm * (H / 2 - 28);
+
+  const topCol = flip ? '#EF5350' : '#42A5F5';
+  const botCol = flip ? '#42A5F5' : '#EF5350';
+
+  // Top & Bottom beams
+  ctx.fillStyle = topCol;
+  ctx.fillRect(W / 2 - 14, 0, 28, coreY);
+  ctx.fillStyle = botCol;
+  ctx.fillRect(W / 2 - 14, coreY, 28, H - coreY);
+
+  // Inner bright core
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.fillRect(W / 2 - 5, 0, 10, H);
+
+  // Center line
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Plasma clash orb
+  ctx.fillStyle = '#FFD600';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(W / 2, coreY, 24 + Math.sin(performance.now() * 0.02) * 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+}
+
+mashBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (!running || over || !ArcadeWS.isPlayer()) return;
+  myTaps++;
+  const tension = 1 + Math.abs(pos) / 110;
+  SFX.zap(tension);
+  SFX.vibe(14);
+
+  const role = ArcadeWS.role();
+  if (role === 'P1') {
+    applyPush(5.5);
+  } else {
+    pendingTapSend++;
+    // Optimistic micro-nudge
+    pos = Math.max(-100, Math.min(100, pos - 3));
+  }
+});
+
+function loop(now) {
+  const role = ArcadeWS.role();
+  if (running && !over) {
+    if (role === 'P2' && pendingTapSend > 0 && now - lastSync >= 35) {
+      lastSync = now;
+      ArcadeWS.move({ op: 'tap', n: pendingTapSend });
+      pendingTapSend = 0;
+    } else if (role === 'P1' && now - lastSync >= 40) {
+      lastSync = now;
+      ArcadeWS.move({ op: 'pos', v: Math.round(pos) });
+    }
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+ArcadeWS.init('tug', {
+  onWelcome: () => maybeStart(),
+  onRoom: () => maybeStart(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    const role = ArcadeWS.role();
+    if (msg.op === 'go') {
+      running = true;
+      updateStatus();
+    } else if (msg.op === 'tap' && role === 'P1') {
+      applyPush(-(msg.n || 1) * 5.5);
+    } else if (msg.op === 'pos' && role !== 'P1') {
+      pos = msg.v;
+      if (Math.abs(pos) >= 65) root.classList.add('shake');
+      else root.classList.remove('shake');
+    } else if (msg.op === 'end') {
+      finishGame(msg.w);
+    }
+  }
+});
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

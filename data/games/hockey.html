@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Neon Air Hockey</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .rink-wrap {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+  }
+  canvas {
+    height: min(76dvh, 520px);
+    width: calc(min(76dvh, 520px) * 340 / 520);
+    max-width: 94vw;
+    background: #070b14;
+    border: 2px solid var(--border);
+    border-radius: 22px;
+    box-shadow: 0 0 28px rgba(0, 229, 255, 0.12);
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="gap:8px">
+    <div id="status" class="status-banner">FIRST TO 5 GOALS — DRAG YOUR STRIKER</div>
+    <div class="rink-wrap">
+      <canvas id="rink" width="340" height="520"></canvas>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const W = 340, H = 520;
+const GOAL_W = 114;
+const PUCK_R = 13;
+const PAD_R = 24;
+const WIN_GOALS = 5;
+
+const canvas = document.getElementById('rink');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+
+let s1 = 0, s2 = 0, over = false, pauseUntil = 0;
+let puck = { x: W / 2, y: H / 2, vx: 0, vy: 0 };
+let p1 = { x: W / 2, y: H - 70, vx: 0, vy: 0 };
+let p2 = { x: W / 2, y: 70, vx: 0, vy: 0 };
+let targetP2 = { x: W / 2, y: 70 };
+let lastSyncMs = 0, lastP2SendMs = 0, lastFrameMs = performance.now();
+let pendingEvent = '';
+
+function resetMatch() {
+  s1 = 0; s2 = 0; over = false; pauseUntil = 0;
+  p1 = { x: W / 2, y: H - 70, vx: 0, vy: 0 };
+  p2 = { x: W / 2, y: 70, vx: 0, vy: 0 };
+  targetP2 = { x: W / 2, y: 70 };
+  resetPuck(0);
+  updateBanner();
+}
+
+function resetPuck(serveDir) {
+  puck.x = W / 2;
+  puck.y = H / 2 + serveDir * 35;
+  puck.vx = (Math.random() - 0.5) * 180;
+  puck.vy = serveDir === 0 ? (Math.random() < 0.5 ? 210 : -210) : serveDir * 190;
+  pauseUntil = performance.now() + 650;
+}
+
+function updateBanner() {
+  const role = ArcadeWS.role();
+  statusEl.className = 'status-banner ' + (role === 'P2' ? 'turn-p2' : 'turn-p1');
+  statusEl.textContent = `MATCH SCORE: P1 ${s1} — ${s2} P2 (FIRST TO ${WIN_GOALS})`;
+}
+
+function collidePad(pad, isTop) {
+  const dx = puck.x - pad.x;
+  const dy = puck.y - pad.y;
+  const dist = Math.hypot(dx, dy);
+  const minDist = PUCK_R + PAD_R;
+  if (dist > 0 && dist < minDist) {
+    const nx = dx / dist, ny = dy / dist;
+    puck.x = pad.x + nx * (minDist + 0.5);
+    puck.y = pad.y + ny * (minDist + 0.5);
+
+    const rvx = puck.vx - pad.vx;
+    const rvy = puck.vy - pad.vy;
+    const velAlongNormal = rvx * nx + rvy * ny;
+    if (velAlongNormal < 0) {
+      const restitution = 1.05;
+      puck.vx -= (1 + restitution) * velAlongNormal * nx;
+      puck.vy -= (1 + restitution) * velAlongNormal * ny;
+    }
+    puck.vx += pad.vx * 0.35;
+    puck.vy += pad.vy * 0.35;
+
+    // Clamp max puck speed
+    const spd = Math.hypot(puck.vx, puck.vy);
+    if (spd > 760) {
+      puck.vx = (puck.vx / spd) * 760;
+      puck.vy = (puck.vy / spd) * 760;
+    } else if (spd < 160) {
+      puck.vx = nx * 240;
+      puck.vy = ny * 240;
+    }
+    pendingEvent = 'hit';
+    SFX.paddle();
+  }
+}
+
+function stepPhysics(dt) {
+  const now = performance.now();
+  // Smoothly track P2 target to derive velocity
+  const prevP2x = p2.x, prevP2y = p2.y;
+  p2.x += (targetP2.x - p2.x) * Math.min(1, dt * 24);
+  p2.y += (targetP2.y - p2.y) * Math.min(1, dt * 24);
+  p2.vx = (p2.x - prevP2x) / Math.max(0.005, dt);
+  p2.vy = (p2.y - prevP2y) / Math.max(0.005, dt);
+
+  if (now < pauseUntil || over) return;
+
+  puck.x += puck.vx * dt;
+  puck.y += puck.vy * dt;
+  // Light friction
+  const damp = Math.pow(0.992, dt * 60);
+  puck.vx *= damp;
+  puck.vy *= damp;
+
+  // Side walls
+  if (puck.x < PUCK_R) { puck.x = PUCK_R; puck.vx = Math.abs(puck.vx); pendingEvent = 'hit'; SFX.paddle(); }
+  if (puck.x > W - PUCK_R) { puck.x = W - PUCK_R; puck.vx = -Math.abs(puck.vx); pendingEvent = 'hit'; SFX.paddle(); }
+
+  // Goals vs top/bottom walls
+  const inGoalX = Math.abs(puck.x - W / 2) < GOAL_W / 2 - PUCK_R * 0.3;
+  if (puck.y < PUCK_R) {
+    if (inGoalX) {
+      s1++;
+      SFX.goal();
+      pendingEvent = 'goal';
+      updateBanner();
+      if (s1 >= WIN_GOALS) finishMatch('P1');
+      else resetPuck(-1);
+      return;
+    } else {
+      puck.y = PUCK_R;
+      puck.vy = Math.abs(puck.vy);
+      pendingEvent = 'hit';
+      SFX.paddle();
+    }
+  }
+  if (puck.y > H - PUCK_R) {
+    if (inGoalX) {
+      s2++;
+      SFX.goal();
+      pendingEvent = 'goal';
+      updateBanner();
+      if (s2 >= WIN_GOALS) finishMatch('P2');
+      else resetPuck(1);
+      return;
+    } else {
+      puck.y = H - PUCK_R;
+      puck.vy = -Math.abs(puck.vy);
+      pendingEvent = 'hit';
+      SFX.paddle();
+    }
+  }
+
+  collidePad(p1, false);
+  collidePad(p2, true);
+}
+
+function finishMatch(winner) {
+  if (over) return;
+  over = true;
+  const role = ArcadeWS.role();
+  if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+  if (role === 'P1') {
+    ArcadeWS.move({ op: 'st', px: Math.round(puck.x), py: Math.round(puck.y), p1x: Math.round(p1.x), p1y: Math.round(p1.y), s1, s2, over: winner });
+    ArcadeWS.score(winner);
+  }
+  ArcadeWS.showResult(
+    role === 'SPEC' ? `${winner} WINS!` : (role === winner ? 'VICTORY!' : 'DEFEAT'),
+    `Final Score: P1 ${s1} — ${s2} P2`
+  );
+}
+
+function draw() {
+  const flip = ArcadeWS.role() === 'P2';
+  ctx.save();
+  ctx.clearRect(0, 0, W, H);
+  if (flip) {
+    ctx.translate(W, H);
+    ctx.rotate(Math.PI);
+  }
+
+  // Rink markings
+  ctx.strokeStyle = '#1f2847';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, H / 2);
+  ctx.lineTo(W, H / 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(W / 2, H / 2, 52, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Goals
+  const gx = (W - GOAL_W) / 2;
+  ctx.strokeStyle = '#42A5F5';
+  ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(gx, 2); ctx.lineTo(gx + GOAL_W, 2); ctx.stroke();
+  ctx.strokeStyle = '#EF5350';
+  ctx.beginPath(); ctx.moveTo(gx, H - 2); ctx.lineTo(gx + GOAL_W, H - 2); ctx.stroke();
+
+  // P2 Striker (Blue)
+  ctx.fillStyle = '#42A5F5';
+  ctx.shadowColor = '#42A5F5';
+  ctx.shadowBlur = 14;
+  ctx.beginPath(); ctx.arc(p2.x, p2.y, PAD_R, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(p2.x, p2.y, 8, 0, Math.PI * 2); ctx.fill();
+
+  // P1 Striker (Red)
+  ctx.fillStyle = '#EF5350';
+  ctx.shadowColor = '#EF5350';
+  ctx.beginPath(); ctx.arc(p1.x, p1.y, PAD_R, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(p1.x, p1.y, 8, 0, Math.PI * 2); ctx.fill();
+
+  // Puck
+  ctx.fillStyle = '#ffbe0b';
+  ctx.shadowColor = '#ffbe0b';
+  ctx.shadowBlur = 16;
+  ctx.beginPath(); ctx.arc(puck.x, puck.y, PUCK_R, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function handlePointer(ev) {
+  const role = ArcadeWS.role();
+  if ((role !== 'P1' && role !== 'P2') || over) return;
+  const rect = canvas.getBoundingClientRect();
+  let x = ((ev.clientX - rect.left) / rect.width) * W;
+  let y = ((ev.clientY - rect.top) / rect.height) * H;
+
+  if (role === 'P2') {
+    x = W - x;
+    y = H - y;
+    x = Math.max(PAD_R, Math.min(W - PAD_R, x));
+    y = Math.max(PAD_R, Math.min(H / 2 - PAD_R, y));
+    p2.x = x; p2.y = y;
+    const now = performance.now();
+    if (now - lastP2SendMs >= 33) {
+      lastP2SendMs = now;
+      ArcadeWS.move({ op: 'p2', x: Math.round(x), y: Math.round(y) });
+    }
+  } else {
+    x = Math.max(PAD_R, Math.min(W - PAD_R, x));
+    y = Math.max(H / 2 + PAD_R, Math.min(H - PAD_R, y));
+    const dt = Math.max(0.008, (performance.now() - lastFrameMs) / 1000);
+    p1.vx = (x - p1.x) / dt;
+    p1.vy = (y - p1.y) / dt;
+    p1.x = x; p1.y = y;
+  }
+}
+
+let dragging = false;
+canvas.addEventListener('pointerdown', (e) => { dragging = true; canvas.setPointerCapture(e.pointerId); handlePointer(e); });
+canvas.addEventListener('pointermove', (e) => { if (dragging) handlePointer(e); });
+canvas.addEventListener('pointerup', () => { dragging = false; p1.vx = 0; p1.vy = 0; });
+
+function loop(now) {
+  const dt = Math.min(0.033, (now - lastFrameMs) / 1000);
+  lastFrameMs = now;
+
+  if (ArcadeWS.role() === 'P1') {
+    const r = ArcadeWS.room();
+    if (r.p1 && r.p2 && !over) {
+      stepPhysics(dt);
+      if (now - lastSyncMs >= 33) {
+        lastSyncMs = now;
+        ArcadeWS.move({
+          op: 'st',
+          px: Math.round(puck.x),
+          py: Math.round(puck.y),
+          p1x: Math.round(p1.x),
+          p1y: Math.round(p1.y),
+          p2x: Math.round(p2.x),
+          p2y: Math.round(p2.y),
+          s1, s2,
+          ev: pendingEvent
+        });
+        pendingEvent = '';
+      }
+    }
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+ArcadeWS.init('hockey', {
+  onWelcome: () => updateBanner(),
+  onRoom: () => updateBanner(),
+  onRematchGo: () => resetMatch(),
+  onMove: (msg) => {
+    const role = ArcadeWS.role();
+    if (msg.op === 'p2' && role === 'P1') {
+      targetP2.x = msg.x;
+      targetP2.y = msg.y;
+    } else if (msg.op === 'st' && role !== 'P1') {
+      puck.x = msg.px;
+      puck.y = msg.py;
+      p1.x = msg.p1x;
+      p1.y = msg.p1y;
+      if (role === 'SPEC' && typeof msg.p2x === 'number') {
+        p2.x = msg.p2x;
+        p2.y = msg.p2y;
+      }
+      if (msg.s1 !== s1 || msg.s2 !== s2) {
+        s1 = msg.s1; s2 = msg.s2;
+        updateBanner();
+      }
+      if (msg.ev === 'hit') SFX.paddle();
+      else if (msg.ev === 'goal') SFX.goal();
+      if (msg.over) finishMatch(msg.over);
+    }
+  }
+});
+
+resetMatch();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

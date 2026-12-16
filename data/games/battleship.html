@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Battleship 6x6</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .bs-wrap {
+    width: 100%;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-evenly;
+    gap: 8px;
+    min-height: 0;
+  }
+  .grid-label {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .bs-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    width: min(82vw, 310px);
+    aspect-ratio: 1;
+    background: var(--surface);
+    padding: 6px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+  }
+  .bs-grid.mini {
+    width: min(46vw, 172px);
+    gap: 3px;
+    padding: 4px;
+  }
+  .cell {
+    background: var(--surface-2);
+    border: 2px solid var(--border);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 900;
+    cursor: pointer;
+    position: relative;
+    transition: transform 0.1s, background 0.15s;
+  }
+  .cell:active { transform: scale(0.92); }
+  .cell.ship { background: rgba(0, 229, 255, 0.25); border-color: var(--p1); }
+  .cell.hit {
+    background: rgba(255, 46, 126, 0.35);
+    border-color: var(--p2);
+    color: #fff;
+    animation: hitPop 0.3s ease-out;
+  }
+  .cell.hit::after { content: '✕'; color: #ff4d8d; font-size: 15px; }
+  .bs-grid.mini .cell.hit::after { font-size: 11px; }
+  .cell.miss {
+    background: rgba(138, 149, 184, 0.14);
+    border-color: #364166;
+  }
+  .cell.miss::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .bs-grid.mini .cell.miss::after { width: 4px; height: 4px; }
+  .controls {
+    display: flex;
+    gap: 8px;
+    width: min(86vw, 340px);
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .controls .btn { padding: 9px 12px; font-size: 13px; flex: 1; }
+  .ship-pills { display: flex; gap: 6px; }
+  .spill {
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .spill.active { border-color: var(--p1); color: var(--p1); background: var(--p1-dim); }
+  .spill.placed { border-color: var(--ok); color: var(--ok); }
+  @keyframes hitPop {
+    0% { transform: scale(1.25); }
+    100% { transform: scale(1); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div id="status" class="status-banner">Connecting...</div>
+
+    <div id="place-view" class="bs-wrap">
+      <div class="grid-label">PLACE YOUR 3 SHIPS (6x6)</div>
+      <div class="ship-pills" id="ship-pills"></div>
+      <div id="place-grid" class="bs-grid"></div>
+      <div class="controls">
+        <button id="rot-btn" class="btn" type="button">Dir: Horiz</button>
+        <button id="rand-btn" class="btn" type="button">Random</button>
+        <button id="lock-btn" class="btn btn-primary" type="button" disabled>Lock Fleet</button>
+      </div>
+    </div>
+
+    <div id="battle-view" class="bs-wrap" style="display:none">
+      <div class="grid-label" id="enemy-lbl">ENEMY WATERS — TAP TO FIRE</div>
+      <div id="enemy-grid" class="bs-grid"></div>
+      <div class="grid-label">YOUR FLEET</div>
+      <div id="my-grid" class="bs-grid mini"></div>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const N = 6;
+const SHIP_LENS = [3, 2, 2];
+
+let phase = 'PLACE'; // PLACE | BATTLE | OVER
+let ships = [];      // [{id, len, cells:[[r,c],...], hits:Set}]
+let myBoard = [];    // -1 or shipId
+let enemyBoard = []; // 0 unknown, 1 miss, 2 hit
+let myShotsFromEnemy = []; // 0 none, 1 miss, 2 hit
+let selectedShip = 0;
+let horiz = true;
+let myLocked = false;
+let oppLocked = false;
+let turn = 'P1';
+let awaitingRes = false;
+
+const statusEl = document.getElementById('status');
+const placeView = document.getElementById('place-view');
+const battleView = document.getElementById('battle-view');
+
+function resetGame() {
+  phase = 'PLACE';
+  ships = SHIP_LENS.map((len, id) => ({ id, len, cells: [], hits: new Set() }));
+  myBoard = Array.from({ length: N }, () => Array(N).fill(-1));
+  enemyBoard = Array.from({ length: N }, () => Array(N).fill(0));
+  myShotsFromEnemy = Array.from({ length: N }, () => Array(N).fill(0));
+  selectedShip = 0;
+  horiz = true;
+  myLocked = false;
+  oppLocked = false;
+  turn = 'P1';
+  awaitingRes = false;
+  document.getElementById('rot-btn').textContent = 'Dir: Horiz';
+  placeView.style.display = '';
+  battleView.style.display = 'none';
+  randomizeShips();
+  renderAll();
+}
+
+function canPlace(id, r, c, isH) {
+  const len = SHIP_LENS[id];
+  for (let i = 0; i < len; i++) {
+    const rr = isH ? r : r + i;
+    const cc = isH ? c + i : c;
+    if (rr < 0 || rr >= N || cc < 0 || cc >= N) return false;
+    if (myBoard[rr][cc] !== -1 && myBoard[rr][cc] !== id) return false;
+  }
+  return true;
+}
+
+function placeShip(id, r, c, isH) {
+  if (!canPlace(id, r, c, isH)) return false;
+  // Clear previous placement of this ship
+  for (const [pr, pc] of ships[id].cells) myBoard[pr][pc] = -1;
+  ships[id].cells = [];
+  for (let i = 0; i < SHIP_LENS[id]; i++) {
+    const rr = isH ? r : r + i;
+    const cc = isH ? c + i : c;
+    myBoard[rr][cc] = id;
+    ships[id].cells.push([rr, cc]);
+  }
+  return true;
+}
+
+function randomizeShips() {
+  myBoard = Array.from({ length: N }, () => Array(N).fill(-1));
+  ships.forEach(s => { s.cells = []; s.hits.clear(); });
+  for (let id = 0; id < SHIP_LENS.length; id++) {
+    let placed = false;
+    for (let tries = 0; tries < 200 && !placed; tries++) {
+      const h = Math.random() < 0.5;
+      const r = Math.floor(Math.random() * N);
+      const c = Math.floor(Math.random() * N);
+      placed = placeShip(id, r, c, h);
+    }
+  }
+  selectedShip = 0;
+  renderAll();
+}
+
+function allPlaced() {
+  return ships.every(s => s.cells.length === s.len);
+}
+
+function updateStatus() {
+  const role = ArcadeWS.role();
+  if (role === 'SPEC') {
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = 'Spectator Mode (Hidden Fleet Battle)';
+    return;
+  }
+  if (phase === 'PLACE') {
+    if (myLocked && !oppLocked) {
+      statusEl.className = 'status-banner ok';
+      statusEl.textContent = 'Fleet Locked! Waiting for opponent...';
+    } else if (!myLocked && oppLocked) {
+      statusEl.className = 'status-banner warn';
+      statusEl.textContent = 'Opponent Ready! Lock your fleet!';
+    } else {
+      statusEl.className = 'status-banner';
+      statusEl.textContent = 'Arrange your 3 ships & tap Lock Fleet';
+    }
+  } else if (phase === 'BATTLE') {
+    const myTurn = turn === role;
+    statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+    statusEl.textContent = myTurn ? 'YOUR TURN — FIRE!' : `${turn} IS AIMING...`;
+  }
+}
+
+function renderShipPills() {
+  const box = document.getElementById('ship-pills');
+  box.innerHTML = '';
+  ships.forEach((s, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'spill' + (selectedShip === idx ? ' active' : '') + (s.cells.length ? ' placed' : '');
+    b.textContent = `Ship (${s.len})`;
+    b.disabled = myLocked;
+    b.onclick = () => { SFX.click(); selectedShip = idx; renderShipPills(); };
+    box.appendChild(b);
+  });
+}
+
+function renderGrid(elId, isEnemy, isMini) {
+  const g = document.getElementById(elId);
+  g.innerHTML = '';
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      if (isEnemy) {
+        const v = enemyBoard[r][c];
+        if (v === 1) cell.classList.add('miss');
+        if (v === 2) cell.classList.add('hit');
+        cell.onclick = () => {
+          if (phase !== 'BATTLE' || turn !== ArcadeWS.role() || awaitingRes) return;
+          if (enemyBoard[r][c] !== 0) return;
+          SFX.click();
+          awaitingRes = true;
+          ArcadeWS.move({ op: 'fire', r, c });
+        };
+      } else {
+        if (myBoard[r][c] !== -1) cell.classList.add('ship');
+        const shot = myShotsFromEnemy[r][c];
+        if (shot === 1) cell.classList.add('miss');
+        if (shot === 2) cell.classList.add('hit');
+        if (!isMini && phase === 'PLACE' && !myLocked) {
+          cell.onclick = () => {
+            if (placeShip(selectedShip, r, c, horiz)) {
+              SFX.place();
+              const next = ships.findIndex(s => s.cells.length === 0);
+              if (next !== -1) selectedShip = next;
+              renderAll();
+            } else {
+              SFX.miss();
+            }
+          };
+        }
+      }
+      g.appendChild(cell);
+    }
+  }
+}
+
+function renderAll() {
+  updateStatus();
+  renderShipPills();
+  const lockBtn = document.getElementById('lock-btn');
+  lockBtn.disabled = myLocked || !allPlaced() || !ArcadeWS.isPlayer();
+  lockBtn.textContent = myLocked ? 'Locked' : 'Lock Fleet';
+  document.getElementById('rot-btn').disabled = myLocked;
+  document.getElementById('rand-btn').disabled = myLocked;
+
+  if (phase === 'PLACE') {
+    renderGrid('place-grid', false, false);
+  } else {
+    placeView.style.display = 'none';
+    battleView.style.display = '';
+    renderGrid('enemy-grid', true, false);
+    renderGrid('my-grid', false, true);
+  }
+}
+
+function startBattleIfReady() {
+  if (myLocked && oppLocked && phase === 'PLACE') {
+    phase = 'BATTLE';
+    turn = 'P1';
+    SFX.goal();
+    renderAll();
+  }
+}
+
+function finishGame(winner) {
+  phase = 'OVER';
+  const role = ArcadeWS.role();
+  const won = winner === role;
+  if (won) SFX.win(); else SFX.lose();
+  if (role === 'P1') ArcadeWS.score(winner);
+  ArcadeWS.showResult(won ? 'VICTORY!' : 'DEFEAT', `${winner} sank the entire fleet!`);
+}
+
+document.getElementById('rot-btn').onclick = () => {
+  SFX.click();
+  horiz = !horiz;
+  document.getElementById('rot-btn').textContent = horiz ? 'Dir: Horiz' : 'Dir: Vert';
+};
+document.getElementById('rand-btn').onclick = () => {
+  if (myLocked) return;
+  SFX.place();
+  randomizeShips();
+};
+document.getElementById('lock-btn').onclick = () => {
+  if (myLocked || !allPlaced() || !ArcadeWS.isPlayer()) return;
+  SFX.click();
+  myLocked = true;
+  ArcadeWS.move({ op: 'ready' });
+  renderAll();
+  startBattleIfReady();
+};
+
+ArcadeWS.init('battleship', {
+  onWelcome: () => renderAll(),
+  onRoom: () => updateStatus(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    if (msg.op === 'ready') {
+      oppLocked = true;
+      renderAll();
+      startBattleIfReady();
+    } else if (msg.op === 'fire') {
+      if (!ArcadeWS.isPlayer() || phase !== 'BATTLE') return;
+      const { r, c } = msg;
+      const sid = myBoard[r][c];
+      const hit = sid !== -1;
+      let sunkLen = 0;
+      if (hit) {
+        myShotsFromEnemy[r][c] = 2;
+        ships[sid].hits.add(`${r},${c}`);
+        if (ships[sid].hits.size === ships[sid].len) sunkLen = ships[sid].len;
+        SFX.hit();
+      } else {
+        myShotsFromEnemy[r][c] = 1;
+        SFX.miss();
+      }
+      const allSunk = ships.every(s => s.hits.size === s.len);
+      ArcadeWS.move({ op: 'res', r, c, hit, sunk: sunkLen, over: allSunk });
+      if (allSunk) {
+        finishGame(msg.from);
+      } else {
+        turn = ArcadeWS.role();
+        renderAll();
+      }
+    } else if (msg.op === 'res') {
+      awaitingRes = false;
+      const { r, c, hit, sunk, over } = msg;
+      enemyBoard[r][c] = hit ? 2 : 1;
+      if (sunk) {
+        SFX.boom();
+        document.getElementById('enemy-lbl').textContent = `SUNK ENEMY SHIP (${sunk} CELLS)!`;
+      } else if (hit) {
+        SFX.hit();
+        document.getElementById('enemy-lbl').textContent = 'DIRECT HIT!';
+      } else {
+        SFX.miss();
+        document.getElementById('enemy-lbl').textContent = 'SPLASH — MISS';
+      }
+      if (over) {
+        finishGame(ArcadeWS.role());
+      } else {
+        turn = msg.from; // Opponent's turn now
+        renderAll();
+      }
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

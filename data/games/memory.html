@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Memory Match PvP</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .mem-scores {
+    width: min(90vw, 360px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .mscore {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    display: flex;
+    justify-content: space-between;
+    font-weight: 800;
+    font-size: 14px;
+  }
+  .mscore.p1 { border-color: rgba(0,229,255,0.45); color: var(--p1); }
+  .mscore.p2 { border-color: rgba(255,46,126,0.45); color: var(--p2); }
+
+  .mem-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    width: min(90vw, 360px);
+    aspect-ratio: 1;
+  }
+  .mcard {
+    background: var(--surface-2);
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(26px, 8vw, 36px);
+    cursor: pointer;
+    transition: transform 0.16s, border-color 0.2s, background 0.2s;
+    position: relative;
+  }
+  .mcard:active { transform: scale(0.94); }
+  .mcard.hidden::after {
+    content: '?';
+    color: var(--muted);
+    font-size: 22px;
+    font-weight: 900;
+  }
+  .mcard.open { background: var(--surface); border-color: var(--text); transform: scale(1.03); }
+  .mcard.owned-P1 { background: var(--p1-dim); border-color: var(--p1); }
+  .mcard.owned-P2 { background: var(--p2-dim); border-color: var(--p2); }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Connecting...</div>
+    <div class="mem-scores">
+      <div class="mscore p1"><span>P1 PAIRS</span><span id="mp1">0</span></div>
+      <div class="mscore p2"><span>P2 PAIRS</span><span id="mp2">0</span></div>
+    </div>
+    <div id="mem-grid" class="mem-grid"></div>
+    <div style="font-size:12px;color:var(--muted)">Match a pair to score +1 and keep your turn!</div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const SYMBOLS = ['⚡','🔥','💎','🚀','🌙','⭐','🎯','👾'];
+
+let deck = [];
+let owner = []; // '' | 'P1' | 'P2'
+let flipped = []; // indices currently face-up (max 2)
+let turn = 'P1';
+let pairs = { P1: 0, P2: 0 };
+let locked = false;
+let over = false;
+
+function shuffleDeck() {
+  const arr = [...SYMBOLS, ...SYMBOLS];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function initRound(broadcastDeck) {
+  owner = Array(16).fill('');
+  flipped = [];
+  turn = 'P1';
+  pairs = { P1: 0, P2: 0 };
+  locked = false;
+  over = false;
+  if (ArcadeWS.role() === 'P1') {
+    deck = shuffleDeck();
+    if (broadcastDeck) ArcadeWS.move({ op: 'deck', deck });
+  } else if (deck.length !== 16) {
+    deck = Array(16).fill('?');
+  }
+  render();
+}
+
+function handleFlip(idx, byRole) {
+  if (over || locked || byRole !== turn) return;
+  if (owner[idx] || flipped.includes(idx)) return;
+
+  SFX.place();
+  flipped.push(idx);
+  render();
+
+  if (flipped.length === 2) {
+    locked = true;
+    const [a, b] = flipped;
+    if (deck[a] === deck[b]) {
+      setTimeout(() => {
+        owner[a] = byRole;
+        owner[b] = byRole;
+        pairs[byRole]++;
+        flipped = [];
+        locked = false;
+        SFX.goal();
+        render();
+        checkEnd();
+      }, 320);
+    } else {
+      setTimeout(() => {
+        SFX.miss();
+        flipped = [];
+        turn = turn === 'P1' ? 'P2' : 'P1';
+        locked = false;
+        render();
+      }, 750);
+    }
+  }
+}
+
+function checkEnd() {
+  if (pairs.P1 + pairs.P2 < 8) return;
+  over = true;
+  const role = ArcadeWS.role();
+  let winner = 'DRAW';
+  if (pairs.P1 > pairs.P2) winner = 'P1';
+  else if (pairs.P2 > pairs.P1) winner = 'P2';
+
+  if (winner === 'DRAW') SFX.miss();
+  else if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+
+  if (role === 'P1') ArcadeWS.score(winner);
+  const title = winner === 'DRAW' ? 'DRAW!' : (role === winner ? 'VICTORY!' : (role === 'SPEC' ? `${winner} WINS!` : 'DEFEAT'));
+  ArcadeWS.showResult(title, `Final Pairs — P1: ${pairs.P1} | P2: ${pairs.P2}`);
+}
+
+function render() {
+  const role = ArcadeWS.role();
+  const statusEl = document.getElementById('status');
+  statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+  statusEl.textContent = over ? 'Match Complete' : (role === turn ? 'YOUR TURN — FLIP A CARD' : `${turn} IS FLIPPING...`);
+
+  document.getElementById('mp1').textContent = pairs.P1;
+  document.getElementById('mp2').textContent = pairs.P2;
+
+  const grid = document.getElementById('mem-grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < 16; i++) {
+    const c = document.createElement('div');
+    const isUp = owner[i] !== '' || flipped.includes(i);
+    c.className = 'mcard' + (isUp ? '' : ' hidden') + (flipped.includes(i) ? ' open' : '') + (owner[i] ? ` owned-${owner[i]}` : '');
+    if (isUp) c.textContent = deck[i] || '';
+    c.onclick = () => {
+      if (over || locked || role !== turn || owner[i] || flipped.includes(i) || deck[0] === '?') return;
+      ArcadeWS.move({ op: 'flip', i });
+      handleFlip(i, role);
+    };
+    grid.appendChild(c);
+  }
+}
+
+ArcadeWS.init('memory', {
+  onWelcome: (role) => {
+    if (role === 'P1') {
+      initRound(true);
+    } else {
+      render();
+      ArcadeWS.move({ op: 'req' });
+    }
+  },
+  onRoom: (r) => {
+    if (ArcadeWS.role() === 'P1' && r.p2 && deck.length === 16 && pairs.P1 === 0 && pairs.P2 === 0 && flipped.length === 0) {
+      ArcadeWS.move({ op: 'deck', deck });
+    }
+  },
+  onRematchGo: () => {
+    if (ArcadeWS.role() === 'P1') initRound(true);
+    else initRound(false);
+  },
+  onMove: (msg) => {
+    if (msg.op === 'req' && ArcadeWS.role() === 'P1' && deck.length === 16) {
+      ArcadeWS.move({ op: 'deck', deck });
+    } else if (msg.op === 'deck' && Array.isArray(msg.deck)) {
+      deck = msg.deck;
+      owner = Array(16).fill('');
+      flipped = [];
+      turn = 'P1';
+      pairs = { P1: 0, P2: 0 };
+      locked = false;
+      over = false;
+      render();
+    } else if (msg.op === 'flip' && typeof msg.i === 'number') {
+      handleFlip(msg.i, msg.from);
+    }
+  }
+});
+
+initRound(false);
+</script>
+</body>
+</html>

@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>15s Speed Sketch</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .sk-head {
+    width: min(92vw, 350px);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 900;
+  }
+  .sk-word {
+    padding: 5px 14px;
+    border-radius: 999px;
+    background: var(--footer-bg);
+    color: #FFD54F;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+  }
+  canvas {
+    width: min(88vw, 330px);
+    height: min(46dvh, 300px);
+    background: #FFFFFF;
+    border: 4px solid var(--border);
+    border-radius: 18px;
+    touch-action: none;
+  }
+  .choices {
+    width: min(90vw, 340px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .choices .btn { padding: 13px 8px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Waiting for players...</div>
+    <div class="sk-head">
+      <span id="rd-lbl">ROUND 1/2</span>
+      <span id="word-pill" class="sk-word">...</span>
+      <span id="tm-lbl">15s</span>
+    </div>
+    <canvas id="cv" width="320" height="290"></canvas>
+    <div id="draw-tools" style="display:none;width:min(90vw,340px);gap:10px">
+      <button id="clr-btn" class="btn" type="button" style="flex:1">🗑 Clear Canvas</button>
+    </div>
+    <div id="choices" class="choices" style="display:none"></div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const WORDS = [
+  'APPLE','ROCKET','CAT','HOUSE','TREE','PIZZA','CAR','BOAT','SUN','FISH',
+  'CROWN','KEY','CLOCK','GHOST','BOMB','HEART','SWORD','ROBOT','CAKE','MOON',
+  'STAR','GLASSES','CUP','CLOUD','FIRE','BOOK','SHOE','BELL','ANCHOR','HAT',
+  'BICYCLE','CAMERA','GUITAR','SMILE'
+];
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const statusEl = document.getElementById('status');
+const wordPill = document.getElementById('word-pill');
+const drawTools = document.getElementById('draw-tools');
+const choicesEl = document.getElementById('choices');
+
+let roundIdx = 0, drawer = 'P1', secret = '', choices = [], timeLeft = 15;
+let pts = { P1: 0, P2: 0 }, running = false, over = false;
+let clockTimer = null, drawing = false, lastX = 0, lastY = 0, lastSend = 0;
+
+function clearCanvas() {
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+}
+
+function drawSeg(x, y, drag) {
+  ctx.strokeStyle = '#1E2430';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (!drag) {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 0.1, y + 0.1);
+    ctx.stroke();
+    lastX = x; lastY = y;
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    lastX = x; lastY = y;
+  }
+}
+
+function pickRoundWords() {
+  const pool = [...WORDS];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const picks = pool.slice(0, 4);
+  const word = picks[Math.floor(Math.random() * 4)];
+  return { word, picks };
+}
+
+function resetGame() {
+  clearInterval(clockTimer);
+  roundIdx = 0;
+  pts = { P1: 0, P2: 0 };
+  running = false;
+  over = false;
+  clearCanvas();
+  renderUI();
+  maybeStartRound();
+}
+
+function maybeStartRound() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    startRoundAsHost(0);
+  }
+}
+
+function startRoundAsHost(idx) {
+  roundIdx = idx;
+  drawer = idx === 0 ? 'P1' : 'P2';
+  const { word, picks } = pickRoundWords();
+  secret = word;
+  choices = picks;
+  timeLeft = 15;
+  running = true;
+  clearCanvas();
+  ArcadeWS.move({ op: 'rd', idx, drawer, word, picks });
+  startDrawerClock();
+  renderUI();
+}
+
+function startDrawerClock() {
+  clearInterval(clockTimer);
+  if (ArcadeWS.role() !== drawer) return;
+  clockTimer = setInterval(() => {
+    if (!running || over) { clearInterval(clockTimer); return; }
+    timeLeft--;
+    ArcadeWS.move({ op: 'tk', s: timeLeft });
+    document.getElementById('tm-lbl').textContent = `${timeLeft}s`;
+    if (timeLeft <= 4 && timeLeft > 0) SFX.beep(3);
+    if (timeLeft <= 0) {
+      clearInterval(clockTimer);
+      endRound(false, '');
+    }
+  }, 1000);
+}
+
+function endRound(guessed, byRole) {
+  if (!running || over) return;
+  running = false;
+  clearInterval(clockTimer);
+  if (guessed) {
+    const guesser = drawer === 'P1' ? 'P2' : 'P1';
+    pts[guesser] += Math.max(1, timeLeft);
+    SFX.goal();
+  } else {
+    SFX.miss();
+  }
+
+  if (ArcadeWS.role() === drawer) {
+    ArcadeWS.move({ op: 'rend', ok: guessed, word: secret, pts });
+  }
+
+  if (roundIdx === 0) {
+    statusEl.className = 'status-banner ok';
+    statusEl.textContent = guessed ? `GUESSED "${secret}"! Swapping roles...` : `TIME UP! Word was "${secret}". Swapping...`;
+    setTimeout(() => {
+      if (!over && ArcadeWS.role() === 'P1') startRoundAsHost(1);
+    }, 1800);
+  } else {
+    finishMatch();
+  }
+}
+
+function finishMatch() {
+  if (over) return;
+  over = true;
+  clearInterval(clockTimer);
+  const winner = pts.P1 > pts.P2 ? 'P1' : (pts.P2 > pts.P1 ? 'P2' : 'DRAW');
+  const role = ArcadeWS.role();
+  if (winner === 'DRAW') SFX.miss();
+  else if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+  if (role === 'P1') ArcadeWS.score(winner);
+  ArcadeWS.showResult(
+    winner === 'DRAW' ? 'DRAW SKETCH!' : (role === winner ? 'SKETCH MASTER!' : (role === 'SPEC' ? `${winner} WINS!` : 'OUTGUESSED!')),
+    `Points — P1: ${pts.P1} | P2: ${pts.P2}`
+  );
+}
+
+function renderUI() {
+  const role = ArcadeWS.role();
+  const isDrawer = role === drawer;
+  const isGuesser = ArcadeWS.isPlayer() && !isDrawer;
+
+  document.getElementById('rd-lbl').textContent = `ROUND ${roundIdx + 1}/2`;
+  document.getElementById('tm-lbl').textContent = `${timeLeft}s`;
+
+  if (!running && !over) {
+    statusEl.className = 'status-banner';
+    statusEl.textContent = 'Waiting for both artists...';
+    wordPill.textContent = '...';
+    drawTools.style.display = 'none';
+    choicesEl.style.display = 'none';
+    return;
+  }
+
+  if (isDrawer) {
+    statusEl.className = 'status-banner ' + (role === 'P2' ? 'turn-p2' : 'turn-p1');
+    statusEl.textContent = `DRAW THIS WORD FOR ${ArcadeWS.opponent()}!`;
+    wordPill.textContent = secret;
+    drawTools.style.display = 'flex';
+    choicesEl.style.display = 'none';
+  } else if (isGuesser) {
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = `GUESS WHAT ${drawer} IS DRAWING!`;
+    wordPill.textContent = '????';
+    drawTools.style.display = 'none';
+    choicesEl.style.display = 'grid';
+    choicesEl.innerHTML = '';
+    choices.forEach(w => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-primary';
+      b.textContent = w;
+      b.onclick = () => {
+        if (!running || over) return;
+        if (w === secret) {
+          SFX.goal();
+          ArcadeWS.move({ op: 'guess', w, t: timeLeft });
+          endRound(true, role);
+        } else {
+          SFX.foul();
+          SFX.vibe(60);
+          b.disabled = true;
+          b.className = 'btn';
+        }
+      };
+      choicesEl.appendChild(b);
+    });
+  } else {
+    statusEl.className = 'status-banner';
+    statusEl.textContent = `${drawer} is drawing...`;
+    wordPill.textContent = 'LIVE';
+    drawTools.style.display = 'none';
+    choicesEl.style.display = 'none';
+  }
+}
+
+function getPt(ev) {
+  const rect = cv.getBoundingClientRect();
+  return [
+    Math.round(((ev.clientX - rect.left) / rect.width) * cv.width),
+    Math.round(((ev.clientY - rect.top) / rect.height) * cv.height)
+  ];
+}
+
+cv.addEventListener('pointerdown', (e) => {
+  if (!running || over || ArcadeWS.role() !== drawer) return;
+  drawing = true;
+  cv.setPointerCapture(e.pointerId);
+  const [x, y] = getPt(e);
+  drawSeg(x, y, false);
+  ArcadeWS.move({ op: 'pt', x, y, d: 0 });
+});
+
+cv.addEventListener('pointermove', (e) => {
+  if (!drawing || !running || over || ArcadeWS.role() !== drawer) return;
+  const [x, y] = getPt(e);
+  if (Math.hypot(x - lastX, y - lastY) < 3) return;
+  drawSeg(x, y, true);
+  const now = performance.now();
+  if (now - lastSend >= 18) {
+    lastSend = now;
+    ArcadeWS.move({ op: 'pt', x, y, d: 1 });
+  }
+});
+
+cv.addEventListener('pointerup', () => { drawing = false; });
+
+document.getElementById('clr-btn').onclick = () => {
+  if (!running || ArcadeWS.role() !== drawer) return;
+  SFX.click();
+  clearCanvas();
+  ArcadeWS.move({ op: 'clr' });
+};
+
+ArcadeWS.init('sketch', {
+  onWelcome: () => maybeStartRound(),
+  onRoom: () => maybeStartRound(),
+  onRematchGo: () => resetGame(),
+  onAbort: () => { running = false; over = true; clearInterval(clockTimer); },
+  onMove: (msg) => {
+    if (msg.op === 'rd') {
+      roundIdx = msg.idx;
+      drawer = msg.drawer;
+      secret = msg.word;
+      choices = msg.picks;
+      timeLeft = 15;
+      running = true;
+      clearCanvas();
+      renderUI();
+      startDrawerClock();
+    } else if (msg.op === 'tk') {
+      timeLeft = msg.s;
+      document.getElementById('tm-lbl').textContent = `${timeLeft}s`;
+      if (timeLeft <= 4 && timeLeft > 0) SFX.beep(3);
+    } else if (msg.op === 'pt') {
+      drawSeg(msg.x, msg.y, !!msg.d);
+    } else if (msg.op === 'clr') {
+      clearCanvas();
+    } else if (msg.op === 'guess' && msg.w === secret) {
+      endRound(true, msg.from);
+    } else if (msg.op === 'rend') {
+      pts = msg.pts;
+      if (running) endRound(msg.ok, '');
+      if (roundIdx === 1 && !over) finishMatch();
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

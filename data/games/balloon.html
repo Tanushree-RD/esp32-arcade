@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Balloon Pop Roulette</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  canvas {
+    width: min(84vw, 310px);
+    height: min(48dvh, 310px);
+    background: var(--surface);
+    border: 4px solid var(--border);
+    border-radius: 22px;
+  }
+  .pump-row {
+    width: min(92vw, 350px);
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 10px;
+  }
+  .pump-row .btn {
+    padding: 15px 8px;
+    font-size: 16px;
+    font-weight: 900;
+  }
+  .meta-txt {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<div class="app" id="root">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Waiting for players...</div>
+    <canvas id="cv" width="300" height="300"></canvas>
+    <div id="meta" class="meta-txt">Total Pumps: 0 | Hidden ESP32 Limit</div>
+    <div id="pump-row" class="pump-row">
+      <button class="btn btn-primary" data-n="1" type="button">+1 PUMP</button>
+      <button class="btn btn-primary" data-n="2" type="button">+2 PUMPS</button>
+      <button class="btn btn-accent" data-n="3" type="button">+3 PUMPS</button>
+    </div>
+    <button id="start-btn" class="btn btn-ok" type="button" style="width:min(80vw,280px)">INFLATE NEW BALLOON</button>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const statusEl = document.getElementById('status');
+const metaEl = document.getElementById('meta');
+const startBtn = document.getElementById('start-btn');
+const pumpBtns = Array.from(document.querySelectorAll('#pump-row button'));
+
+let active = false, count = 0, turn = '', popped = false;
+let animScale = 1, targetScale = 1, shards = [];
+
+function draw() {
+  ctx.clearRect(0, 0, 300, 300);
+
+  if (popped) {
+    shards.forEach(s => {
+      s.x += s.vx; s.y += s.vy; s.vy += 0.25;
+      ctx.fillStyle = s.col;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    });
+    return;
+  }
+
+  animScale += (targetScale - animScale) * 0.18;
+  const rx = 38 * animScale;
+  const ry = 46 * animScale;
+  const cx = 150;
+  const cy = 155 - (animScale - 1) * 18;
+
+  // String
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + ry);
+  ctx.quadraticCurveTo(cx - 10, cy + ry + 30, cx + 4, 285);
+  ctx.stroke();
+
+  // Tension color shift (green/blue -> orange -> red)
+  const stress = Math.min(1, count / 22);
+  const r = Math.round(66 + stress * 180);
+  const g = Math.round(165 - stress * 110);
+  const b = Math.round(245 - stress * 180);
+
+  // Knot
+  ctx.fillStyle = `rgb(${r},${g},${b})`;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + ry - 2);
+  ctx.lineTo(cx - 8, cy + ry + 8);
+  ctx.lineTo(cx + 8, cy + ry + 8);
+  ctx.closePath();
+  ctx.fill();
+
+  // Balloon body
+  ctx.fillStyle = `rgb(${r},${g},${b})`;
+  ctx.strokeStyle = '#1E2430';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glossy highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.42)';
+  ctx.beginPath();
+  ctx.ellipse(cx - rx * 0.34, cy - ry * 0.32, rx * 0.2, ry * 0.28, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Pump counter inside balloon
+  ctx.fillStyle = '#fff';
+  ctx.font = '900 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(count), cx, cy + 8);
+}
+
+function updateView() {
+  const role = ArcadeWS.role();
+  const room = ArcadeWS.room();
+  const both = !!(room.p1 && room.p2);
+
+  targetScale = 1 + Math.min(1.65, count * 0.068);
+  metaEl.textContent = `Total Pumps: ${count} | Hidden ESP32 Limit`;
+
+  if (!active) {
+    startBtn.style.display = ArcadeWS.isPlayer() ? '' : 'none';
+    startBtn.disabled = !both;
+    pumpBtns.forEach(b => b.disabled = true);
+    if (!popped) {
+      statusEl.className = 'status-banner';
+      statusEl.textContent = both ? 'Tap INFLATE NEW BALLOON to begin!' : 'Waiting for both players...';
+    }
+    return;
+  }
+
+  startBtn.style.display = 'none';
+  const myTurn = turn === role;
+  pumpBtns.forEach(b => b.disabled = !myTurn);
+  statusEl.className = 'status-banner ' + (turn === 'P1' ? 'turn-p1' : 'turn-p2');
+  statusEl.textContent = myTurn ? 'YOUR TURN — PUMP 1, 2, OR 3 TIMES!' : `${turn} IS PUMPING...`;
+}
+
+pumpBtns.forEach(b => {
+  b.onclick = () => {
+    if (!active || turn !== ArcadeWS.role()) return;
+    const n = Number(b.dataset.n);
+    SFX.click();
+    ArcadeWS.send({ t: 'bal_pump', n });
+  };
+});
+
+startBtn.onclick = () => {
+  if (!ArcadeWS.isPlayer() || active) return;
+  SFX.click();
+  popped = false;
+  shards = [];
+  ArcadeWS.send({ t: 'bal_start' });
+};
+
+function loop() {
+  draw();
+  requestAnimationFrame(loop);
+}
+
+ArcadeWS.init('balloon', {
+  onWelcome: () => updateView(),
+  onRoom: () => updateView(),
+  onRematchGo: () => {
+    active = false; count = 0; popped = false; shards = [];
+    updateView();
+    if (ArcadeWS.role() === 'P1') ArcadeWS.send({ t: 'bal_start' });
+  },
+  onMessage: (msg) => {
+    if (msg.t === 'bal_state') {
+      popped = false;
+      active = !!msg.active;
+      count = msg.count || 0;
+      turn = msg.turn || 'P1';
+      if (msg.added > 0) {
+        SFX.creak(Math.min(6, Math.ceil(count / 4)));
+        SFX.vibe(20 + msg.added * 12);
+      }
+      updateView();
+    } else if (msg.t === 'bal_pop') {
+      active = false;
+      popped = true;
+      count = msg.count;
+      shards = Array.from({ length: 24 }, () => {
+        const a = Math.random() * Math.PI * 2;
+        const sp = 3 + Math.random() * 6;
+        return {
+          x: 150, y: 140,
+          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2,
+          r: 4 + Math.random() * 5,
+          col: ['#EF5350','#42A5F5','#FFD600','#FF7043'][Math.floor(Math.random() * 4)]
+        };
+      });
+      SFX.pop();
+      SFX.vibe([100, 40, 160]);
+      const root = document.getElementById('root');
+      root.classList.add('shake');
+      setTimeout(() => root.classList.remove('shake'), 400);
+
+      const role = ArcadeWS.role();
+      const won = msg.winner === role;
+      setTimeout(() => { if (won) SFX.win(); else if (ArcadeWS.isPlayer()) SFX.lose(); }, 400);
+      updateView();
+      ArcadeWS.showResult(
+        role === 'SPEC' ? `${msg.winner} WINS!` : (won ? 'SURVIVED!' : 'POPPED!'),
+        `${msg.loser} popped the balloon at ${msg.count} pumps (limit was ${msg.limit})!`
+      );
+    }
+  }
+});
+
+updateView();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

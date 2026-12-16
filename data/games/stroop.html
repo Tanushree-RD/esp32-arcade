@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Stroop Panic</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .race-row {
+    width: min(92vw, 360px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .rbox {
+    background: var(--surface);
+    border: 3px solid var(--border);
+    border-radius: 14px;
+    padding: 8px 12px;
+    display: flex;
+    justify-content: space-between;
+    font-weight: 900;
+    font-size: 15px;
+  }
+  .rbox.p1 { border-color: var(--p1); color: var(--p1); }
+  .rbox.p2 { border-color: var(--p2); color: var(--p2); }
+
+  .prompt-card {
+    width: min(92vw, 360px);
+    min-height: 150px;
+    background: var(--surface);
+    border: 4px solid var(--border);
+    border-radius: 22px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 16px;
+    text-align: center;
+    transition: filter 0.15s;
+  }
+  .prompt-card.frozen {
+    border-color: var(--danger);
+    filter: hue-rotate(45deg) contrast(1.2);
+  }
+  .prompt-sub {
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .prompt-big {
+    font-size: 38px;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+  }
+  .ans-grid {
+    width: min(92vw, 360px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .ans-btn {
+    padding: 18px 10px;
+    border-radius: 16px;
+    border: 3px solid rgba(0,0,0,0.28);
+    border-bottom-width: 6px;
+    font-size: 18px;
+    font-weight: 900;
+    color: #fff;
+    cursor: pointer;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.35);
+    transition: transform 0.06s, opacity 0.15s;
+  }
+  .ans-btn:active:not(:disabled) { transform: translateY(2px); border-bottom-width: 3px; }
+  .ans-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<div class="app" id="root">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">FIRST TO 10 POINTS WINS!</div>
+    <div class="race-row">
+      <div class="rbox p1"><span>P1</span><span id="s1">0 / 10</span></div>
+      <div class="rbox p2"><span>P2</span><span id="s2">0 / 10</span></div>
+    </div>
+    <div id="card" class="prompt-card">
+      <div id="psub" class="prompt-sub">GET READY</div>
+      <div id="pbig" class="prompt-big">...</div>
+    </div>
+    <div id="ans" class="ans-grid"></div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const TARGET = 10;
+const STROOP_COLS = [
+  { name: 'RED', hex: '#EF5350', lip: '#B71C1C' },
+  { name: 'BLUE', hex: '#42A5F5', lip: '#1565C0' },
+  { name: 'GREEN', hex: '#66B85C', lip: '#3B7734' },
+  { name: 'YELLOW', hex: '#FFCA28', lip: '#C79100', darkText: true }
+];
+
+let myPts = 0, oppPts = 0, running = false, over = false, frozen = false;
+let currentQ = null, qIdx = 0, freezeTimer = null;
+
+const statusEl = document.getElementById('status');
+const cardEl = document.getElementById('card');
+const psubEl = document.getElementById('psub');
+const pbigEl = document.getElementById('pbig');
+const ansEl = document.getElementById('ans');
+
+function resetGame() {
+  clearTimeout(freezeTimer);
+  myPts = 0; oppPts = 0;
+  running = false; over = false; frozen = false; qIdx = 0;
+  cardEl.classList.remove('frozen');
+  updateScores();
+  renderWait();
+  maybeStart();
+}
+
+function maybeStart() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    running = true;
+    ArcadeWS.move({ op: 'go' });
+    nextQuestion();
+  }
+}
+
+function renderWait() {
+  statusEl.className = 'status-banner';
+  statusEl.textContent = 'Waiting for both players...';
+  psubEl.textContent = 'FIRST TO 10 POINTS';
+  pbigEl.style.color = 'var(--text)';
+  pbigEl.textContent = 'READY';
+  ansEl.innerHTML = '';
+}
+
+function updateScores() {
+  const role = ArcadeWS.role();
+  const p1s = role === 'P1' ? myPts : oppPts;
+  const p2s = role === 'P2' ? myPts : oppPts;
+  document.getElementById('s1').textContent = `${p1s} / ${TARGET}`;
+  document.getElementById('s2').textContent = `${p2s} / ${TARGET}`;
+}
+
+function nextQuestion() {
+  if (!running || over) return;
+  qIdx++;
+  const isMath = qIdx % 2 === 0;
+  if (!isMath) {
+    const word = STROOP_COLS[Math.floor(Math.random() * 4)];
+    let ink = STROOP_COLS[Math.floor(Math.random() * 4)];
+    if (Math.random() < 0.78) {
+      while (ink.name === word.name) ink = STROOP_COLS[Math.floor(Math.random() * 4)];
+    }
+    currentQ = { type: 'stroop', ans: ink.name };
+    psubEl.textContent = 'TAP THE INK COLOR!';
+    pbigEl.textContent = word.name;
+    pbigEl.style.color = ink.hex;
+    ansEl.innerHTML = '';
+    STROOP_COLS.forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ans-btn';
+      b.style.background = c.hex;
+      b.style.borderColor = c.lip;
+      if (c.darkText) { b.style.color = '#2B3445'; b.style.textShadow = 'none'; }
+      b.textContent = c.name;
+      b.disabled = frozen || !ArcadeWS.isPlayer();
+      b.onclick = () => answer(c.name === currentQ.ans);
+      ansEl.appendChild(b);
+    });
+  } else {
+    const a = Math.floor(3 + Math.random() * 9);
+    const b = Math.floor(2 + Math.random() * 9);
+    const useMul = Math.random() < 0.35;
+    const real = useMul ? a * b : a + b;
+    const isTrue = Math.random() < 0.5;
+    const shown = isTrue ? real : real + (Math.random() < 0.5 ? 1 : -1) * (Math.floor(Math.random() * 3) + 1);
+    currentQ = { type: 'math', ans: isTrue };
+    psubEl.textContent = 'TRUE OR FALSE?';
+    pbigEl.style.color = 'var(--text)';
+    pbigEl.textContent = `${a} ${useMul ? '×' : '+'} ${b} = ${shown}`;
+    ansEl.innerHTML = '';
+    [
+      { lbl: '✓ TRUE', val: true, bg: '#66B85C', lip: '#3B7734' },
+      { lbl: '✕ FALSE', val: false, bg: '#EF5350', lip: '#B71C1C' }
+    ].forEach(opt => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ans-btn';
+      btn.style.background = opt.bg;
+      btn.style.borderColor = opt.lip;
+      btn.textContent = opt.lbl;
+      btn.disabled = frozen || !ArcadeWS.isPlayer();
+      btn.onclick = () => answer(opt.val === currentQ.ans);
+      ansEl.appendChild(btn);
+    });
+  }
+  statusEl.className = 'status-banner ' + (ArcadeWS.role() === 'P2' ? 'turn-p2' : 'turn-p1');
+  statusEl.textContent = frozen ? 'FROZEN! WAIT 2s...' : 'RACE TO 10 POINTS!';
+}
+
+function answer(ok) {
+  if (!running || over || frozen || !ArcadeWS.isPlayer()) return;
+  if (ok) {
+    myPts++;
+    SFX.goal();
+    SFX.vibe(22);
+    updateScores();
+    ArcadeWS.move({ op: 'sc', pts: myPts });
+    if (myPts >= TARGET) {
+      finishMatch(ArcadeWS.role());
+    } else {
+      nextQuestion();
+    }
+  } else {
+    frozen = true;
+    SFX.glitch();
+    SFX.vibe([80, 40, 80]);
+    cardEl.classList.add('frozen');
+    const root = document.getElementById('root');
+    root.classList.add('shake');
+    setTimeout(() => root.classList.remove('shake'), 350);
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = 'WRONG! FROZEN FOR 2 SECONDS!';
+    Array.from(ansEl.children).forEach(b => b.disabled = true);
+    clearTimeout(freezeTimer);
+    freezeTimer = setTimeout(() => {
+      frozen = false;
+      cardEl.classList.remove('frozen');
+      if (running && !over) nextQuestion();
+    }, 2000);
+  }
+}
+
+function finishMatch(winner) {
+  if (over) return;
+  over = true;
+  running = false;
+  clearTimeout(freezeTimer);
+  const role = ArcadeWS.role();
+  if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+  if (role === 'P1') ArcadeWS.score(winner);
+  ArcadeWS.showResult(
+    role === 'SPEC' ? `${winner} WINS!` : (role === winner ? 'BRAIN CHAMPION!' : 'BRAIN FREEZE!'),
+    `${winner} reached ${TARGET} points first!`
+  );
+}
+
+ArcadeWS.init('stroop', {
+  onWelcome: () => maybeStart(),
+  onRoom: () => maybeStart(),
+  onRematchGo: () => resetGame(),
+  onMove: (msg) => {
+    if (msg.op === 'go') {
+      running = true;
+      nextQuestion();
+    } else if (msg.op === 'sc') {
+      oppPts = msg.pts || 0;
+      updateScores();
+      if (oppPts >= TARGET) finishMatch(msg.from);
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

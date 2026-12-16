@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Glitch Runner</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .gr-wrap {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-evenly;
+    position: relative;
+    transition: transform 0.22s ease;
+  }
+  .gr-wrap.flipped { transform: rotate(180deg); }
+  canvas {
+    width: min(84vw, 310px);
+    height: min(56dvh, 410px);
+    background: #101728;
+    border: 4px solid var(--border);
+    border-radius: 18px;
+    touch-action: none;
+  }
+  .gr-btns {
+    width: min(84vw, 310px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .gr-btn {
+    padding: 14px;
+    font-size: 18px;
+    font-weight: 900;
+    border-radius: 14px;
+    border: 2px solid var(--border);
+    border-bottom: 5px solid var(--btn-slate-lip);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    touch-action: none;
+  }
+  .gr-btn:active { transform: translateY(2px); border-bottom-width: 2px; }
+  .gr-btn.inverted { border-color: var(--p1); color: var(--p1); }
+
+  .fake-bat {
+    position: fixed;
+    inset: 0;
+    background: rgba(13, 18, 27, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 45;
+  }
+  .fake-bat.show { display: flex; }
+  .bat-box {
+    width: 270px;
+    background: var(--bg);
+    color: var(--text);
+    border: 4px solid var(--danger);
+    border-radius: 20px;
+    padding: 18px;
+    text-align: center;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  }
+  .bat-box h3 { margin: 0 0 6px; color: var(--danger); font-size: 18px; font-weight: 900; }
+  .bat-box p { margin: 0 0 12px; color: var(--muted); font-size: 13px; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div id="status" class="status-banner">Waiting for players...</div>
+    <div id="gr-wrap" class="gr-wrap">
+      <canvas id="cv" width="300" height="400"></canvas>
+      <div class="gr-btns">
+        <button id="btn-l" class="gr-btn" type="button">◀ LEFT</button>
+        <button id="btn-r" class="gr-btn" type="button">RIGHT ▶</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="fake-bat" class="fake-bat">
+  <div class="bat-box">
+    <h3>⚠ LOW BATTERY</h3>
+    <p>1% battery remaining. Device will shut down soon.</p>
+    <button id="bat-ok" class="btn btn-accent" type="button" style="width:100%">Dismiss (Sabotage!)</button>
+  </div>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const W = 300, H = 400, LANES = 3, LW = W / LANES;
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const wrap = document.getElementById('gr-wrap');
+const statusEl = document.getElementById('status');
+const batModal = document.getElementById('fake-bat');
+const btnL = document.getElementById('btn-l');
+const btnR = document.getElementById('btn-r');
+
+let lane = 1, dist = 0, speed = 210, running = false, over = false;
+let items = [], spawnTimer = 0, lastFrame = performance.now();
+let sabText = '', sabUntil = 0, inverted = false;
+let flipTimer = null, invTimer = null, batTimer = null;
+
+function clearSabotage() {
+  wrap.classList.remove('flipped');
+  inverted = false;
+  btnL.classList.remove('inverted');
+  btnR.classList.remove('inverted');
+  batModal.classList.remove('show');
+  sabText = '';
+  clearTimeout(flipTimer);
+  clearTimeout(invTimer);
+  clearTimeout(batTimer);
+}
+
+function resetGame() {
+  clearSabotage();
+  lane = 1; dist = 0; speed = 210;
+  items = []; spawnTimer = 0.6;
+  over = false; running = false;
+  draw();
+  maybeStart();
+}
+
+function maybeStart() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    running = true;
+    ArcadeWS.move({ op: 'go' });
+  }
+  updateStatus();
+}
+
+function updateStatus() {
+  const role = ArcadeWS.role();
+  if (over) return;
+  if (!running) {
+    statusEl.className = 'status-banner';
+    statusEl.textContent = 'Waiting for both runners...';
+  } else if (sabText && performance.now() < sabUntil) {
+    statusEl.className = 'status-banner turn-p1';
+    statusEl.textContent = `SABOTAGED: ${sabText}!`;
+  } else {
+    statusEl.className = 'status-banner ' + (role === 'P2' ? 'turn-p2' : 'turn-p1');
+    statusEl.textContent = role === 'SPEC' ? 'GLITCH RUNNER LIVE' : `DIST: ${Math.floor(dist)}m — GRAB ⚡ TO SABOTAGE!`;
+  }
+}
+
+function steer(dir) {
+  if (!running || over || !ArcadeWS.isPlayer()) return;
+  const d = inverted ? -dir : dir;
+  const next = Math.max(0, Math.min(LANES - 1, lane + d));
+  if (next !== lane) { lane = next; SFX.click(); }
+}
+
+function triggerSabotage(kind) {
+  SFX.glitch();
+  SFX.vibe([60, 40, 60]);
+  sabUntil = performance.now() + 3000;
+  if (kind === 'flip') {
+    sabText = 'SCREEN FLIPPED';
+    wrap.classList.add('flipped');
+    clearTimeout(flipTimer);
+    flipTimer = setTimeout(() => { wrap.classList.remove('flipped'); updateStatus(); }, 3000);
+  } else if (kind === 'invert') {
+    sabText = 'CONTROLS INVERTED';
+    inverted = true;
+    btnL.classList.add('inverted');
+    btnR.classList.add('inverted');
+    clearTimeout(invTimer);
+    invTimer = setTimeout(() => {
+      inverted = false;
+      btnL.classList.remove('inverted');
+      btnR.classList.remove('inverted');
+      updateStatus();
+    }, 3000);
+  } else {
+    sabText = 'FAKE BATTERY POPUP';
+    batModal.classList.add('show');
+    clearTimeout(batTimer);
+    batTimer = setTimeout(() => { batModal.classList.remove('show'); updateStatus(); }, 3000);
+  }
+  updateStatus();
+}
+
+function crash() {
+  if (over) return;
+  over = true;
+  running = false;
+  clearSabotage();
+  SFX.boom();
+  SFX.vibe(140);
+  const role = ArcadeWS.role();
+  const winner = ArcadeWS.opponent() || 'P2';
+  ArcadeWS.move({ op: 'crash', d: Math.floor(dist) });
+  if (role === 'P1') ArcadeWS.score(winner);
+  SFX.lose();
+  ArcadeWS.showResult('CRASHED!', `Hit a firewall at ${Math.floor(dist)}m.`);
+}
+
+function step(dt) {
+  if (!running || over || !ArcadeWS.isPlayer()) return;
+  dist += dt * (speed / 22);
+  speed = Math.min(460, 210 + dist * 0.45);
+
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnTimer = Math.max(0.36, 0.88 - dist * 0.0008);
+    const l1 = Math.floor(Math.random() * LANES);
+    items.push({ lane: l1, y: -30, kind: 'obs' });
+    if (Math.random() < 0.36) {
+      const l2 = (l1 + 1 + Math.floor(Math.random() * 2)) % LANES;
+      items.push({ lane: l2, y: -30, kind: Math.random() < 0.55 ? 'orb' : 'obs' });
+    }
+  }
+
+  const py = H - 56;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    it.y += speed * dt;
+    if (it.lane === lane && Math.abs(it.y - py) < 24) {
+      if (it.kind === 'obs') {
+        crash();
+        return;
+      } else {
+        items.splice(i, 1);
+        const kinds = ['flip', 'invert', 'bat'];
+        const pick = kinds[Math.floor(Math.random() * kinds.length)];
+        SFX.goal();
+        SFX.vibe(35);
+        ArcadeWS.move({ op: 'sab', k: pick });
+        statusEl.className = 'status-banner ok';
+        statusEl.textContent = `SENT ${pick.toUpperCase()} SABOTAGE!`;
+        continue;
+      }
+    }
+    if (it.y > H + 40) items.splice(i, 1);
+  }
+  updateStatus();
+}
+
+function draw() {
+  ctx.fillStyle = '#101728';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = '#253356';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 12]);
+  ctx.lineDashOffset = -(dist * 6) % 24;
+  for (let i = 1; i < LANES; i++) {
+    ctx.beginPath(); ctx.moveTo(i * LW, 0); ctx.lineTo(i * LW, H); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  for (const it of items) {
+    const cx = it.lane * LW + LW / 2;
+    if (it.kind === 'obs') {
+      ctx.fillStyle = '#EF5350';
+      ctx.strokeStyle = '#B71C1C';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(cx - 26, it.y - 13, 52, 26, 7);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#FFD600';
+      ctx.strokeStyle = '#1E2430';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, it.y, 14, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#1E2430';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⚡', cx, it.y + 5);
+    }
+  }
+
+  const px = lane * LW + LW / 2;
+  const py = H - 56;
+  const col = ArcadeWS.role() === 'P2' ? '#42A5F5' : '#EF5350';
+  ctx.fillStyle = col;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(px, py - 21);
+  ctx.lineTo(px + 20, py + 16);
+  ctx.lineTo(px, py + 8);
+  ctx.lineTo(px - 20, py + 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+btnL.addEventListener('pointerdown', (e) => { e.preventDefault(); steer(-1); });
+btnR.addEventListener('pointerdown', (e) => { e.preventDefault(); steer(1); });
+document.getElementById('bat-ok').onclick = () => { batModal.classList.remove('show'); };
+
+let sx = 0;
+cv.addEventListener('pointerdown', (e) => { sx = e.clientX; });
+cv.addEventListener('pointerup', (e) => {
+  const dx = e.clientX - sx;
+  if (Math.abs(dx) > 22) { steer(dx > 0 ? 1 : -1); return; }
+  const rect = cv.getBoundingClientRect();
+  steer((e.clientX - rect.left) < rect.width / 2 ? -1 : 1);
+});
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  step(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+ArcadeWS.init('glitch', {
+  onWelcome: () => maybeStart(),
+  onRoom: () => maybeStart(),
+  onRematchGo: () => resetGame(),
+  onAbort: () => { running = false; over = true; clearSabotage(); },
+  onMove: (msg) => {
+    if (msg.op === 'go') {
+      running = true;
+      updateStatus();
+    } else if (msg.op === 'sab' && ArcadeWS.isPlayer()) {
+      triggerSabotage(msg.k);
+    } else if (msg.op === 'crash') {
+      if (over) return;
+      over = true;
+      running = false;
+      clearSabotage();
+      const role = ArcadeWS.role();
+      const winner = role === 'SPEC' ? (msg.from === 'P1' ? 'P2' : 'P1') : role;
+      if (role === 'P1') ArcadeWS.score(winner);
+      if (ArcadeWS.isPlayer()) SFX.win();
+      ArcadeWS.showResult(role === 'SPEC' ? `${winner} WINS!` : 'OPPONENT CRASHED!', `${msg.from} hit a wall at ${msg.d}m!`);
+    }
+  }
+});
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

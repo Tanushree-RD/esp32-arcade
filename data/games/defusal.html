@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Bomb Defusal Co-op</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .def-clock {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 34px;
+    font-weight: 900;
+    padding: 8px 22px;
+    border-radius: 14px;
+    background: #141A24;
+    color: #EF5350;
+    border: 4px solid var(--border);
+    letter-spacing: 0.08em;
+  }
+  .bomb-box {
+    width: min(92vw, 370px);
+    background: var(--surface);
+    border: 4px solid var(--border);
+    border-radius: 20px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .bomb-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--surface-2);
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 14px;
+    font-weight: 900;
+  }
+  .serial {
+    font-family: ui-monospace, monospace;
+    font-size: 20px;
+    letter-spacing: 0.14em;
+  }
+  .sym-badge {
+    font-size: 22px;
+    padding: 4px 12px;
+    border-radius: 10px;
+    background: var(--footer-bg);
+    color: #FFD54F;
+  }
+  .wires { display: flex; flex-direction: column; gap: 10px; }
+  .wire-btn {
+    padding: 14px;
+    border-radius: 14px;
+    border: 3px solid rgba(0,0,0,0.35);
+    border-bottom-width: 6px;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.45);
+    transition: transform 0.08s;
+  }
+  .wire-btn:active { transform: translateY(2px); border-bottom-width: 3px; }
+  .w-RED { background: #EF5350; border-color: #B71C1C; }
+  .w-BLUE { background: #42A5F5; border-color: #1565C0; }
+  .w-YELLOW { background: #FFCA28; color: #2B3445; border-color: #C79100; text-shadow: none; }
+  .w-GREEN { background: #66B85C; border-color: #3B7734; }
+
+  .manual-card {
+    width: min(92vw, 380px);
+    background: var(--surface);
+    border: 4px solid var(--border);
+    border-radius: 18px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .mrule {
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 2px solid var(--border);
+    line-height: 1.3;
+  }
+  .mrule b { color: var(--p1); }
+</style>
+</head>
+<body>
+<div class="app" id="root">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Waiting for partner...</div>
+    <div id="clock" class="def-clock">01:00</div>
+
+    <!-- P1 View: The Bomb -->
+    <div id="p1-view" class="bomb-box" style="display:none">
+      <div class="bomb-meta">
+        <span>SN: <span id="sn" class="serial">---</span></span>
+        <span id="stage-lbl" style="font-size:13px;color:var(--muted)">STAGE 1/3</span>
+        <span id="sym" class="sym-badge">★</span>
+      </div>
+      <div id="wires" class="wires"></div>
+    </div>
+
+    <!-- P2 View: The Defusal Manual -->
+    <div id="p2-view" class="manual-card" style="display:none">
+      <div style="font-weight:900;font-size:15px;text-align:center">📖 DEFUSAL MANUAL (READ TOP-TO-BOTTOM)</div>
+      <div class="mrule">1. If symbol is <b>★ STAR</b> AND serial ends in an <b>EVEN</b> digit → Cut <b>BLUE</b>.</div>
+      <div class="mrule">2. Else if serial contains <b>7</b> OR symbol is <b>▲ TRIANGLE</b> → Cut <b>YELLOW</b>.</div>
+      <div class="mrule">3. Else if sum of the 3 serial digits is <b>≥ 15</b> → Cut <b>GREEN</b>.</div>
+      <div class="mrule">4. Else if symbol is <b>◆ DIAMOND</b> → Cut <b>RED</b>.</div>
+      <div class="mrule">5. Otherwise → Cut the <b>2nd wire from the TOP</b>!</div>
+      <div id="p2-stage" style="text-align:center;color:var(--muted);font-size:12px">Talk to P1 — Stage 1/3</div>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const SYMS = ['★', '▲', '●', '◆'];
+const WIRE_COLS = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
+
+let stages = [], stageIdx = 0, timeLeft = 60, running = false, over = false;
+let clockTimer = null;
+
+function makeStage() {
+  const sn = String(Math.floor(100 + Math.random() * 900));
+  const sym = SYMS[Math.floor(Math.random() * SYMS.length)];
+  const wires = [...WIRE_COLS];
+  for (let i = wires.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [wires[i], wires[j]] = [wires[j], wires[i]];
+  }
+  return { sn, sym, wires };
+}
+
+function correctWire(st) {
+  const digits = st.sn.split('').map(Number);
+  const lastEven = digits[2] % 2 === 0;
+  const sum = digits[0] + digits[1] + digits[2];
+  if (st.sym === '★' && lastEven) return 'BLUE';
+  if (st.sn.includes('7') || st.sym === '▲') return 'YELLOW';
+  if (sum >= 15) return 'GREEN';
+  if (st.sym === '◆') return 'RED';
+  return st.wires[1];
+}
+
+function resetGame() {
+  clearInterval(clockTimer);
+  stageIdx = 0;
+  timeLeft = 60;
+  running = false;
+  over = false;
+  stages = [makeStage(), makeStage(), makeStage()];
+  render();
+  maybeStart();
+}
+
+function maybeStart() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    running = true;
+    ArcadeWS.move({ op: 'init', stageIdx, timeLeft, stages });
+    clockTimer = setInterval(() => {
+      if (!running || over) { clearInterval(clockTimer); return; }
+      timeLeft = Math.max(0, timeLeft - 1);
+      ArcadeWS.move({ op: 'tk', t: timeLeft, s: stageIdx });
+      SFX.beep(timeLeft <= 10 ? 4 : 1);
+      renderClock();
+      if (timeLeft <= 0) failBomb('TIME EXPIRED!');
+    }, 1000);
+    render();
+  }
+}
+
+function renderClock() {
+  const mm = String(Math.floor(timeLeft / 60)).padStart(2, '0');
+  const ss = String(timeLeft % 60).padStart(2, '0');
+  document.getElementById('clock').textContent = `${mm}:${ss}`;
+}
+
+function failBomb(reason) {
+  if (over) return;
+  over = true;
+  running = false;
+  clearInterval(clockTimer);
+  SFX.boom();
+  SFX.vibe([120, 50, 180]);
+  if (ArcadeWS.role() === 'P1') {
+    ArcadeWS.move({ op: 'end', win: false, reason });
+    ArcadeWS.score('DRAW');
+  }
+  ArcadeWS.showResult('KABOOM!', reason);
+}
+
+function winBomb() {
+  if (over) return;
+  over = true;
+  running = false;
+  clearInterval(clockTimer);
+  SFX.win();
+  SFX.vibe([50, 40, 80]);
+  if (ArcadeWS.role() === 'P1') {
+    ArcadeWS.move({ op: 'end', win: true, left: timeLeft });
+    ArcadeWS.score('DRAW');
+  }
+  ArcadeWS.showResult('BOMB DEFUSED!', `Teamwork! Defused with ${timeLeft}s left!`);
+}
+
+function cutWire(col) {
+  if (!running || over || ArcadeWS.role() !== 'P1') return;
+  const st = stages[stageIdx];
+  if (col === correctWire(st)) {
+    SFX.goal();
+    SFX.vibe(30);
+    stageIdx++;
+    if (stageIdx >= 3) {
+      winBomb();
+    } else {
+      ArcadeWS.move({ op: 'tk', t: timeLeft, s: stageIdx });
+      render();
+    }
+  } else {
+    SFX.foul();
+    SFX.vibe(140);
+    timeLeft = Math.max(0, timeLeft - 10);
+    const root = document.getElementById('root');
+    root.classList.add('shake');
+    setTimeout(() => root.classList.remove('shake'), 350);
+    ArcadeWS.move({ op: 'bad', t: timeLeft });
+    renderClock();
+    if (timeLeft <= 0) failBomb('WRONG WIRE DETONATION!');
+  }
+}
+
+function render() {
+  renderClock();
+  const role = ArcadeWS.role();
+  const statusEl = document.getElementById('status');
+  const p1v = document.getElementById('p1-view');
+  const p2v = document.getElementById('p2-view');
+
+  if (role === 'P2') {
+    p1v.style.display = 'none';
+    p2v.style.display = 'flex';
+    statusEl.className = 'status-banner turn-p2';
+    statusEl.textContent = running ? 'YOU ARE THE EXPERT — GUIDE P1!' : 'Waiting for P1...';
+    document.getElementById('p2-stage').textContent = `Current Module: Stage ${Math.min(3, stageIdx + 1)}/3`;
+  } else {
+    p1v.style.display = 'flex';
+    p2v.style.display = 'none';
+    statusEl.className = 'status-banner turn-p1';
+    statusEl.textContent = role === 'SPEC'
+      ? `Spectating Stage ${Math.min(3, stageIdx + 1)}/3`
+      : (running ? 'DESCRIBE SERIAL & SYMBOL TO P2!' : 'Waiting for P2...');
+    const st = stages[Math.min(2, stageIdx)];
+    document.getElementById('sn').textContent = st.sn;
+    document.getElementById('sym').textContent = st.sym;
+    document.getElementById('stage-lbl').textContent = `STAGE ${Math.min(3, stageIdx + 1)}/3`;
+    const wEl = document.getElementById('wires');
+    wEl.innerHTML = '';
+    st.wires.forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `wire-btn w-${c}`;
+      b.textContent = `✂ CUT ${c}`;
+      b.onclick = () => cutWire(c);
+      wEl.appendChild(b);
+    });
+  }
+}
+
+ArcadeWS.init('defusal', {
+  onWelcome: () => { render(); maybeStart(); },
+  onRoom: () => maybeStart(),
+  onRematchGo: () => resetGame(),
+  onAbort: () => { running = false; over = true; clearInterval(clockTimer); },
+  onMove: (msg) => {
+    if (msg.op === 'init') {
+      stages = msg.stages;
+      stageIdx = msg.stageIdx;
+      timeLeft = msg.timeLeft;
+      running = true;
+      over = false;
+      render();
+    } else if (msg.op === 'tk') {
+      timeLeft = msg.t;
+      if (msg.s !== stageIdx) { stageIdx = msg.s; SFX.goal(); render(); }
+      else renderClock();
+      SFX.beep(timeLeft <= 10 ? 4 : 1);
+    } else if (msg.op === 'bad') {
+      timeLeft = msg.t;
+      SFX.foul();
+      renderClock();
+    } else if (msg.op === 'end') {
+      over = true; running = false; clearInterval(clockTimer);
+      if (msg.win) {
+        SFX.win();
+        ArcadeWS.showResult('BOMB DEFUSED!', `Teamwork! Defused with ${msg.left}s left!`);
+      } else {
+        SFX.boom();
+        ArcadeWS.showResult('KABOOM!', msg.reason);
+      }
+    }
+  }
+});
+
+resetGame();
+</script>
+</body>
+</html>

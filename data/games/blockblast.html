@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Block Blast 2P</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .race-bars {
+    width: min(94vw, 370px);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .rbar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 800;
+  }
+  .rbar-lbl { width: 32px; }
+  .rbar-track {
+    flex: 1;
+    height: 11px;
+    border-radius: 99px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .rbar-fill {
+    height: 100%;
+    width: 0%;
+    transition: width 0.2s;
+  }
+  .rbar-fill.p1 { background: linear-gradient(90deg, #0091ea, var(--p1)); }
+  .rbar-fill.p2 { background: linear-gradient(90deg, #c2185b, var(--p2)); }
+  .rbar-val { width: 48px; text-align: right; font-family: ui-monospace, monospace; }
+
+  .bb-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 3px;
+    width: min(84vw, 320px);
+    aspect-ratio: 1;
+    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    position: relative;
+  }
+  .bcell {
+    background: var(--surface-2);
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    transition: background 0.12s, transform 0.12s;
+  }
+  .bcell.filled { border-color: rgba(255,255,255,0.28); box-shadow: inset 0 0 6px rgba(255,255,255,0.22); }
+  .bcell.ghost-ok { background: rgba(0, 230, 118, 0.45) !important; border-color: var(--ok); }
+  .bcell.ghost-bad { background: rgba(255, 59, 92, 0.4) !important; border-color: var(--danger); }
+
+  .tray {
+    width: min(94vw, 370px);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    height: 86px;
+  }
+  .tray-slot {
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .tray-slot.sel { border-color: var(--p1); box-shadow: 0 0 12px rgba(0,229,255,0.28); }
+  .tray-slot.used { opacity: 0.2; pointer-events: none; }
+  .mini-piece {
+    display: grid;
+    gap: 2px;
+  }
+  .mp-cell {
+    width: 13px;
+    height: 13px;
+    border-radius: 2px;
+  }
+  #drag-float {
+    position: fixed;
+    pointer-events: none;
+    z-index: 60;
+    display: none;
+    transform: translate(-50%, -125%);
+    opacity: 0.9;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">60s SCORE RACE — WAITING</div>
+
+    <div class="race-bars">
+      <div class="rbar-row">
+        <span class="rbar-lbl" style="color:var(--p1)">P1</span>
+        <div class="rbar-track"><div id="bar-p1" class="rbar-fill p1"></div></div>
+        <span id="val-p1" class="rbar-val">0</span>
+      </div>
+      <div class="rbar-row">
+        <span class="rbar-lbl" style="color:var(--p2)">P2</span>
+        <div class="rbar-track"><div id="bar-p2" class="rbar-fill p2"></div></div>
+        <span id="val-p2" class="rbar-val">0</span>
+      </div>
+    </div>
+
+    <div id="bb-grid" class="bb-grid"></div>
+    <div id="tray" class="tray"></div>
+  </main>
+</div>
+<div id="drag-float"></div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const N = 8;
+const COLORS = ['#00e5ff', '#ff2e7e', '#00e676', '#ffbe0b', '#b388ff', '#ff7043'];
+const SHAPES = [
+  [[1]], [[1,1]], [[1],[1]], [[1,1,1]], [[1],[1],[1]],
+  [[1,1],[1,1]], [[1,1,1,1]], [[1],[1],[1],[1]],
+  [[1,0],[1,1]], [[0,1],[1,1]], [[1,1],[1,0]], [[1,1],[0,1]],
+  [[1,1,1],[0,1,0]], [[0,1,0],[1,1,1]],
+  [[1,1,0],[0,1,1]], [[0,1,1],[1,1,0]],
+  [[1,1,1],[1,1,1],[1,1,1]]
+];
+
+let board, tray, selIdx, myScore, oppScore, timeLeft, running, over;
+let timerInterval = null;
+let dragIdx = -1;
+let hoverPos = null;
+
+const gridEl = document.getElementById('bb-grid');
+const trayEl = document.getElementById('tray');
+const statusEl = document.getElementById('status');
+const dragFloat = document.getElementById('drag-float');
+
+function randPiece() {
+  const shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+  const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+  return { shape, color };
+}
+
+function refillTray() {
+  tray = [randPiece(), randPiece(), randPiece()];
+  selIdx = 0;
+}
+
+function resetRace() {
+  clearInterval(timerInterval);
+  board = Array.from({ length: N }, () => Array(N).fill(''));
+  myScore = 0;
+  oppScore = 0;
+  timeLeft = 60;
+  running = false;
+  over = false;
+  dragIdx = -1;
+  hoverPos = null;
+  refillTray();
+  render();
+  maybeStartClock();
+}
+
+function maybeStartClock() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    startClockAsHost();
+  }
+}
+
+function startClockAsHost() {
+  running = true;
+  timeLeft = 60;
+  ArcadeWS.move({ op: 'tick', sec: timeLeft });
+  renderStatus();
+  clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    if (!running || over) { clearInterval(timerInterval); return; }
+    timeLeft--;
+    ArcadeWS.move({ op: 'tick', sec: timeLeft });
+    renderStatus();
+    if (timeLeft <= 0) {
+      clearInterval(timerInterval);
+      finishRace();
+    }
+  }, 1000);
+}
+
+function canPlace(shape, r0, c0) {
+  for (let r = 0; r < shape.length; r++) {
+    for (let c = 0; c < shape[0].length; c++) {
+      if (!shape[r][c]) continue;
+      const rr = r0 + r, cc = c0 + c;
+      if (rr < 0 || rr >= N || cc < 0 || cc >= N || board[rr][cc]) return false;
+    }
+  }
+  return true;
+}
+
+function anyFitLeft() {
+  return tray.some(p => {
+    if (!p) return false;
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        if (canPlace(p.shape, r, c)) return true;
+      }
+    }
+    return false;
+  });
+}
+
+function placePiece(idx, r0, c0) {
+  const p = tray[idx];
+  if (!p || !running || over || !ArcadeWS.isPlayer()) return false;
+  if (!canPlace(p.shape, r0, c0)) {
+    SFX.miss();
+    return false;
+  }
+
+  let placedCells = 0;
+  for (let r = 0; r < p.shape.length; r++) {
+    for (let c = 0; c < p.shape[0].length; c++) {
+      if (p.shape[r][c]) {
+        board[r0 + r][c0 + c] = p.color;
+        placedCells++;
+      }
+    }
+  }
+  tray[idx] = null;
+
+  // Check full rows & cols simultaneously
+  const fullRows = [];
+  const fullCols = [];
+  for (let r = 0; r < N; r++) if (board[r].every(Boolean)) fullRows.push(r);
+  for (let c = 0; c < N; c++) if (board.every(row => row[c])) fullCols.push(c);
+
+  for (const r of fullRows) for (let c = 0; c < N; c++) board[r][c] = '';
+  for (const c of fullCols) for (let r = 0; r < N; r++) board[r][c] = '';
+
+  const lines = fullRows.length + fullCols.length;
+  myScore += placedCells * 10 + (lines > 0 ? lines * lines * 100 : 0);
+
+  if (lines > 0) SFX.goal(); else SFX.place();
+
+  if (tray.every(x => x === null)) refillTray();
+  else if (tray[selIdx] === null) selIdx = tray.findIndex(x => x !== null);
+
+  if (!anyFitLeft()) {
+    SFX.foul();
+    board = Array.from({ length: N }, () => Array(N).fill(''));
+  }
+
+  ArcadeWS.move({ op: 'sc', pts: myScore });
+  render();
+  return true;
+}
+
+function finishRace() {
+  if (over) return;
+  over = true;
+  running = false;
+  const role = ArcadeWS.role();
+  const p1s = role === 'P1' ? myScore : oppScore;
+  const p2s = role === 'P2' ? myScore : oppScore;
+  let winner = 'DRAW';
+  if (p1s > p2s) winner = 'P1';
+  else if (p2s > p1s) winner = 'P2';
+
+  if (winner === 'DRAW') SFX.miss();
+  else if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+
+  if (role === 'P1') ArcadeWS.score(winner);
+  const title = winner === 'DRAW' ? 'TIE RACE!' : (role === winner ? 'YOU WIN!' : (role === 'SPEC' ? `${winner} WINS!` : 'TIME UP!'));
+  ArcadeWS.showResult(title, `P1: ${p1s} pts  |  P2: ${p2s} pts`);
+}
+
+function renderStatus() {
+  if (over) {
+    statusEl.className = 'status-banner ok';
+    statusEl.textContent = 'RACE FINISHED!';
+  } else if (!running) {
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = 'Waiting for both players...';
+  } else {
+    statusEl.className = 'status-banner ' + (timeLeft <= 10 ? 'turn-p2' : 'turn-p1');
+    statusEl.textContent = `TIME LEFT: ${timeLeft}s — BLAST BLOCKS!`;
+  }
+}
+
+function renderBars() {
+  const role = ArcadeWS.role();
+  const p1s = role === 'P1' ? myScore : oppScore;
+  const p2s = role === 'P2' ? myScore : oppScore;
+  const max = Math.max(500, p1s, p2s);
+  document.getElementById('val-p1').textContent = p1s;
+  document.getElementById('val-p2').textContent = p2s;
+  document.getElementById('bar-p1').style.width = Math.min(100, (p1s / max) * 100) + '%';
+  document.getElementById('bar-p2').style.width = Math.min(100, (p2s / max) * 100) + '%';
+}
+
+function renderGrid() {
+  gridEl.innerHTML = '';
+  const ghostMap = new Map();
+  let ghostValid = false;
+  const activePiece = dragIdx >= 0 ? tray[dragIdx] : null;
+  if (activePiece && hoverPos) {
+    ghostValid = canPlace(activePiece.shape, hoverPos[0], hoverPos[1]);
+    for (let r = 0; r < activePiece.shape.length; r++) {
+      for (let c = 0; c < activePiece.shape[0].length; c++) {
+        if (activePiece.shape[r][c]) {
+          ghostMap.set(`${hoverPos[0] + r},${hoverPos[1] + c}`, ghostValid);
+        }
+      }
+    }
+  }
+
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const cell = document.createElement('div');
+      const col = board[r][c];
+      cell.className = 'bcell' + (col ? ' filled' : '');
+      if (col) cell.style.background = col;
+      const gKey = `${r},${c}`;
+      if (ghostMap.has(gKey)) {
+        cell.classList.add(ghostMap.get(gKey) ? 'ghost-ok' : 'ghost-bad');
+      }
+      cell.onclick = () => {
+        if (selIdx >= 0 && tray[selIdx]) placePiece(selIdx, r, c);
+      };
+      gridEl.appendChild(cell);
+    }
+  }
+}
+
+function buildMiniPiece(p, size = 13) {
+  const d = document.createElement('div');
+  d.className = 'mini-piece';
+  d.style.gridTemplateColumns = `repeat(${p.shape[0].length}, ${size}px)`;
+  for (let r = 0; r < p.shape.length; r++) {
+    for (let c = 0; c < p.shape[0].length; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'mp-cell';
+      cell.style.width = size + 'px';
+      cell.style.height = size + 'px';
+      cell.style.background = p.shape[r][c] ? p.color : 'transparent';
+      d.appendChild(cell);
+    }
+  }
+  return d;
+}
+
+function renderTray() {
+  trayEl.innerHTML = '';
+  tray.forEach((p, idx) => {
+    const slot = document.createElement('div');
+    slot.className = 'tray-slot' + (selIdx === idx && p ? ' sel' : '') + (!p ? ' used' : '');
+    if (p) {
+      slot.appendChild(buildMiniPiece(p, 13));
+      slot.onpointerdown = (ev) => {
+        if (!running || over || !ArcadeWS.isPlayer()) return;
+        SFX.click();
+        selIdx = idx;
+        dragIdx = idx;
+        dragFloat.innerHTML = '';
+        dragFloat.appendChild(buildMiniPiece(p, 26));
+        dragFloat.style.display = 'block';
+        moveDrag(ev.clientX, ev.clientY);
+        renderTray();
+      };
+    }
+    trayEl.appendChild(slot);
+  });
+}
+
+function moveDrag(x, y) {
+  if (dragIdx < 0) return;
+  dragFloat.style.left = x + 'px';
+  dragFloat.style.top = y + 'px';
+
+  const rect = gridEl.getBoundingClientRect();
+  const p = tray[dragIdx];
+  // Offset y slightly upward to match visual finger-friendly lift
+  const py = y - 48;
+  if (p && x >= rect.left && x <= rect.right && py >= rect.top && py <= rect.bottom) {
+    const cw = rect.width / N;
+    const ch = rect.height / N;
+    const c0 = Math.round((x - rect.left) / cw - p.shape[0].length / 2);
+    const r0 = Math.round((py - rect.top) / ch - p.shape.length / 2);
+    if (!hoverPos || hoverPos[0] !== r0 || hoverPos[1] !== c0) {
+      hoverPos = [r0, c0];
+      renderGrid();
+    }
+  } else if (hoverPos) {
+    hoverPos = null;
+    renderGrid();
+  }
+}
+
+window.addEventListener('pointermove', (ev) => {
+  if (dragIdx >= 0) moveDrag(ev.clientX, ev.clientY);
+});
+
+window.addEventListener('pointerup', () => {
+  if (dragIdx < 0) return;
+  const idx = dragIdx;
+  const pos = hoverPos;
+  dragIdx = -1;
+  hoverPos = null;
+  dragFloat.style.display = 'none';
+  if (pos) placePiece(idx, pos[0], pos[1]);
+  else renderGrid();
+});
+
+function render() {
+  renderStatus();
+  renderBars();
+  renderGrid();
+  renderTray();
+}
+
+ArcadeWS.init('blockblast', {
+  onWelcome: () => { render(); maybeStartClock(); },
+  onRoom: () => { maybeStartClock(); },
+  onRematchGo: () => resetRace(),
+  onAbort: () => { running = false; over = true; clearInterval(timerInterval); },
+  onMove: (msg) => {
+    if (msg.op === 'tick') {
+      running = msg.sec > 0;
+      timeLeft = msg.sec;
+      renderStatus();
+      if (timeLeft <= 0 && !over) finishRace();
+    } else if (msg.op === 'sc') {
+      oppScore = msg.pts || 0;
+      renderBars();
+    }
+  }
+});
+
+resetRace();
+</script>
+</body>
+</html>

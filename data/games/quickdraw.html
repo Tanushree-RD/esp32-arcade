@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Quick Draw</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .qd-pad {
+    flex: 1;
+    width: 100%;
+    margin-top: 10px;
+    border-radius: 20px;
+    border: 2px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    text-align: center;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+  }
+  .qd-pad.wait {
+    background: radial-gradient(circle, #38181f, #14080c);
+    border-color: var(--danger);
+  }
+  .qd-pad.draw {
+    background: radial-gradient(circle, #0b522c, #041d0f);
+    border-color: var(--ok);
+    box-shadow: 0 0 40px rgba(0, 230, 118, 0.45);
+  }
+  .qd-big {
+    font-size: 36px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .qd-sub {
+    font-size: 14px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div id="status" class="status-banner">WILD WEST REFLEX DUEL (ESP32 TIMER)</div>
+    <div id="pad" class="qd-pad">
+      <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="13 2 4 14 11 14 10 22 20 10 13 10"/>
+      </svg>
+      <div id="qd-big" class="qd-big">READY</div>
+      <div id="qd-sub" class="qd-sub">Tap ARM DUEL to begin</div>
+      <button id="arm-btn" class="btn btn-primary" type="button">ARM DUEL</button>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+let state = 'IDLE'; // IDLE | WAIT | DRAW
+
+const statusEl = document.getElementById('status');
+const pad = document.getElementById('pad');
+const bigEl = document.getElementById('qd-big');
+const subEl = document.getElementById('qd-sub');
+const armBtn = document.getElementById('arm-btn');
+
+function render() {
+  const room = ArcadeWS.room();
+  const both = room.p1 && room.p2;
+  const isPlayer = ArcadeWS.isPlayer();
+
+  if (state === 'IDLE') {
+    pad.className = 'qd-pad';
+    bigEl.textContent = 'STANDOFF';
+    bigEl.style.color = 'var(--text)';
+    subEl.textContent = both ? 'Wait for the green DRAW signal — early tap forfeits!' : 'Waiting for both players...';
+    armBtn.style.display = isPlayer ? '' : 'none';
+    armBtn.disabled = !both;
+    statusEl.className = 'status-banner';
+    statusEl.textContent = both ? 'Tap ARM DUEL when ready' : 'Waiting for opponent...';
+  } else if (state === 'WAIT') {
+    pad.className = 'qd-pad wait';
+    bigEl.textContent = 'STEADY...';
+    bigEl.style.color = 'var(--danger)';
+    subEl.textContent = 'HOLD FIRE! Do NOT tap yet!';
+    armBtn.style.display = 'none';
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = 'Wait for ESP32 DRAW signal...';
+  } else if (state === 'DRAW') {
+    pad.className = 'qd-pad draw';
+    bigEl.textContent = 'DRAW!';
+    bigEl.style.color = 'var(--ok)';
+    subEl.textContent = 'TAP ANYWHERE NOW!';
+    armBtn.style.display = 'none';
+    statusEl.className = 'status-banner ok';
+    statusEl.textContent = 'FIRE!!';
+  }
+}
+
+armBtn.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  if (!ArcadeWS.isPlayer() || state !== 'IDLE') return;
+  SFX.click();
+  ArcadeWS.send({ t: 'qd_arm' });
+});
+
+pad.addEventListener('pointerdown', () => {
+  if (!ArcadeWS.isPlayer()) return;
+  if (state === 'WAIT' || state === 'DRAW') {
+    ArcadeWS.send({ t: 'qd_tap' });
+  }
+});
+
+ArcadeWS.init('quickdraw', {
+  onWelcome: () => render(),
+  onRoom: () => render(),
+  onRematchGo: () => {
+    state = 'IDLE';
+    render();
+    if (ArcadeWS.role() === 'P1') ArcadeWS.send({ t: 'qd_arm' });
+  },
+  onMessage: (msg) => {
+    if (msg.t === 'qd_state') {
+      state = msg.st || 'IDLE';
+      if (state === 'WAIT') SFX.beep(1);
+      else if (state === 'DRAW') SFX.draw();
+      render();
+    } else if (msg.t === 'qd_result') {
+      state = 'IDLE';
+      render();
+      const role = ArcadeWS.role();
+      const won = msg.winner === role;
+      if (msg.res === 'FOUL') {
+        SFX.foul();
+        ArcadeWS.showResult(
+          role === 'SPEC' ? `${msg.winner} WINS!` : (won ? 'OPPONENT FOULED!' : 'EARLY TAP!'),
+          `${msg.loser} flinched before DRAW! ${msg.winner} gets the point.`
+        );
+      } else {
+        if (won) SFX.win(); else if (ArcadeWS.isPlayer()) SFX.lose();
+        ArcadeWS.showResult(
+          role === 'SPEC' ? `${msg.winner} WINS!` : (won ? 'FASTEST DRAW!' : 'TOO SLOW!'),
+          `${msg.winner} reacted in ${msg.ms} ms!`
+        );
+      }
+    }
+  }
+});
+
+render();
+</script>
+</body>
+</html>

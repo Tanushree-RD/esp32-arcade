@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Tron Lightcycles</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .tron-canvas {
+    width: min(88vw, 350px);
+    height: min(88vw, 350px);
+    background: #060912;
+    border: 2px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 0 24px rgba(0, 229, 255, 0.14);
+  }
+  .dpad {
+    display: grid;
+    grid-template-columns: repeat(3, 62px);
+    grid-template-rows: repeat(2, 52px);
+    gap: 8px;
+    justify-content: center;
+  }
+  .dbtn {
+    background: var(--surface-2);
+    border: 1.5px solid var(--border);
+    color: var(--text);
+    border-radius: 12px;
+    font-size: 20px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .dbtn:active { background: #263259; transform: scale(0.94); }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">Waiting for players...</div>
+    <canvas id="arena" class="tron-canvas" width="360" height="360"></canvas>
+    <div class="dpad">
+      <div></div>
+      <button class="dbtn" data-dir="U" type="button">▲</button>
+      <div></div>
+      <button class="dbtn" data-dir="L" type="button">◀</button>
+      <button class="dbtn" data-dir="D" type="button">▼</button>
+      <button class="dbtn" data-dir="R" type="button">▶</button>
+    </div>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const GRID = 36;
+const CELL = 10;
+const DIRS = { U: [0, -1], D: [0, 1], L: [-1, 0], R: [1, 0] };
+const OPP = { U: 'D', D: 'U', L: 'R', R: 'L' };
+
+const canvas = document.getElementById('arena');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+
+let trail, b1, b2, d1, d2, running, over, tickTimer = null, countTimer = null;
+
+function resetArena() {
+  clearInterval(tickTimer);
+  clearInterval(countTimer);
+  trail = Array.from({ length: GRID }, () => Array(GRID).fill(0));
+  b1 = { x: 7, y: 18 };
+  b2 = { x: 28, y: 18 };
+  d1 = 'R';
+  d2 = 'L';
+  trail[b1.y][b1.x] = 1;
+  trail[b2.y][b2.x] = 2;
+  running = false;
+  over = false;
+  draw();
+  maybeBegin();
+}
+
+function maybeBegin() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    let cd = 3;
+    ArcadeWS.move({ op: 'cd', n: cd });
+    statusEl.className = 'status-banner warn';
+    statusEl.textContent = `LIGHTCYCLES STARTING IN ${cd}...`;
+    SFX.beep(2);
+    countTimer = setInterval(() => {
+      cd--;
+      if (cd > 0) {
+        ArcadeWS.move({ op: 'cd', n: cd });
+        statusEl.textContent = `LIGHTCYCLES STARTING IN ${cd}...`;
+        SFX.beep(2);
+      } else {
+        clearInterval(countTimer);
+        running = true;
+        ArcadeWS.move({ op: 'go' });
+        SFX.draw();
+        updateLiveStatus();
+        tickTimer = setInterval(hostStep, 95);
+      }
+    }, 800);
+  } else {
+    updateLiveStatus();
+  }
+}
+
+function updateLiveStatus() {
+  const role = ArcadeWS.role();
+  if (over) return;
+  if (!running) {
+    statusEl.className = 'status-banner';
+    statusEl.textContent = 'Waiting for both bikes...';
+  } else {
+    statusEl.className = 'status-banner ' + (role === 'P2' ? 'turn-p2' : 'turn-p1');
+    statusEl.textContent = role === 'SPEC' ? 'LIGHTCYCLE DUEL LIVE' : 'SWIPE OR TAP D-PAD TO STEER!';
+  }
+}
+
+function setDir(who, dir) {
+  if (!DIRS[dir]) return;
+  if (who === 'P1' && OPP[d1] !== dir) d1 = dir;
+  if (who === 'P2' && OPP[d2] !== dir) d2 = dir;
+}
+
+function isCrash(x, y) {
+  return x < 0 || x >= GRID || y < 0 || y >= GRID || trail[y][x] !== 0;
+}
+
+function hostStep() {
+  if (!running || over) return;
+  const v1 = DIRS[d1], v2 = DIRS[d2];
+  const nx1 = b1.x + v1[0], ny1 = b1.y + v1[1];
+  const nx2 = b2.x + v2[0], ny2 = b2.y + v2[1];
+
+  const headOn = (nx1 === nx2 && ny1 === ny2);
+  const c1 = headOn || isCrash(nx1, ny1);
+  const c2 = headOn || isCrash(nx2, ny2);
+
+  let end = '';
+  if (c1 && c2) end = 'DRAW';
+  else if (c1) end = 'P2';
+  else if (c2) end = 'P1';
+
+  b1 = { x: nx1, y: ny1 };
+  b2 = { x: nx2, y: ny2 };
+  if (!c1) trail[ny1][nx1] = 1;
+  if (!c2) trail[ny2][nx2] = 2;
+
+  ArcadeWS.move({ op: 'st', x1: nx1, y1: ny1, x2: nx2, y2: ny2, end });
+  draw();
+  if (end) finishGame(end);
+}
+
+function finishGame(winner) {
+  if (over) return;
+  over = true;
+  running = false;
+  clearInterval(tickTimer);
+  SFX.boom();
+  const role = ArcadeWS.role();
+  setTimeout(() => {
+    if (winner === 'DRAW') SFX.miss();
+    else if (role === winner) SFX.win();
+    else if (ArcadeWS.isPlayer()) SFX.lose();
+  }, 300);
+  if (role === 'P1') ArcadeWS.score(winner);
+  const title = winner === 'DRAW' ? 'DOUBLE CRASH!' : (role === winner ? 'SURVIVED!' : (role === 'SPEC' ? `${winner} WINS!` : 'DEREZZED!'));
+  ArcadeWS.showResult(title, winner === 'DRAW' ? 'Both lightcycles collided!' : `${winner} trapped the opponent.`);
+}
+
+function draw() {
+  ctx.fillStyle = '#060912';
+  ctx.fillRect(0, 0, 360, 360);
+
+  // Subtle grid
+  ctx.strokeStyle = '#10172b';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= GRID; i += 3) {
+    ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, 360); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(360, i * CELL); ctx.stroke();
+  }
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const v = trail[y][x];
+      if (!v) continue;
+      ctx.fillStyle = v === 1 ? '#EF5350' : '#42A5F5';
+      ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+    }
+  }
+
+  // Highlight heads
+  ctx.fillStyle = '#ffffff';
+  if (b1.x >= 0 && b1.x < GRID && b1.y >= 0 && b1.y < GRID) ctx.fillRect(b1.x * CELL + 2, b1.y * CELL + 2, CELL - 4, CELL - 4);
+  if (b2.x >= 0 && b2.x < GRID && b2.y >= 0 && b2.y < GRID) ctx.fillRect(b2.x * CELL + 2, b2.y * CELL + 2, CELL - 4, CELL - 4);
+}
+
+function sendSteer(dir) {
+  const role = ArcadeWS.role();
+  if (!ArcadeWS.isPlayer() || over) return;
+  SFX.click();
+  if (role === 'P1') setDir('P1', dir);
+  else {
+    setDir('P2', dir);
+    ArcadeWS.move({ op: 'dir', d: dir });
+  }
+}
+
+document.querySelectorAll('.dbtn').forEach(btn => {
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sendSteer(btn.dataset.dir);
+  });
+});
+
+// Swipe gesture support
+let sx = 0, sy = 0;
+canvas.addEventListener('pointerdown', (e) => { sx = e.clientX; sy = e.clientY; });
+canvas.addEventListener('pointerup', (e) => {
+  const dx = e.clientX - sx, dy = e.clientY - sy;
+  if (Math.hypot(dx, dy) < 20) return;
+  if (Math.abs(dx) > Math.abs(dy)) sendSteer(dx > 0 ? 'R' : 'L');
+  else sendSteer(dy > 0 ? 'D' : 'U');
+});
+
+ArcadeWS.init('tron', {
+  onWelcome: () => maybeBegin(),
+  onRoom: () => maybeBegin(),
+  onRematchGo: () => resetArena(),
+  onAbort: () => { running = false; over = true; clearInterval(tickTimer); clearInterval(countTimer); },
+  onMove: (msg) => {
+    const role = ArcadeWS.role();
+    if (msg.op === 'dir' && role === 'P1') {
+      setDir('P2', msg.d);
+    } else if (msg.op === 'cd' && role !== 'P1') {
+      statusEl.className = 'status-banner warn';
+      statusEl.textContent = `LIGHTCYCLES STARTING IN ${msg.n}...`;
+      SFX.beep(2);
+    } else if (msg.op === 'go' && role !== 'P1') {
+      running = true;
+      SFX.draw();
+      updateLiveStatus();
+    } else if (msg.op === 'st' && role !== 'P1') {
+      b1 = { x: msg.x1, y: msg.y1 };
+      b2 = { x: msg.x2, y: msg.y2 };
+      if (b1.x >= 0 && b1.x < GRID && b1.y >= 0 && b1.y < GRID) trail[b1.y][b1.x] = 1;
+      if (b2.x >= 0 && b2.x < GRID && b2.y >= 0 && b2.y < GRID) trail[b2.y][b2.x] = 2;
+      draw();
+      if (msg.end) finishGame(msg.end);
+    }
+  }
+});
+
+resetArena();
+</script>
+</body>
+</html>

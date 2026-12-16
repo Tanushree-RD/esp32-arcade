@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>2 Player Games — ESP32 Arcade</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  /* Top Header Bar matching reference */
+  .home-hdr {
+    background: var(--hdr-bg);
+    padding: 12px 14px 0;
+    flex-shrink: 0;
+    transition: background-color 0.2s ease;
+  }
+  .hdr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .sq-btn {
+    width: 46px;
+    height: 44px;
+    border-radius: 13px;
+    border: none;
+    background: var(--btn-slate);
+    border-bottom: 5px solid var(--btn-slate-lip);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.08s, border-bottom-width 0.08s;
+  }
+  .sq-btn:active { transform: translateY(2px); border-bottom-width: 3px; }
+  .sq-btn svg { width: 24px; height: 24px; }
+
+  .brand-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+  }
+  .brand-title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: clamp(18px, 5vw, 22px);
+    font-weight: 900;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .brand-two {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(22px, 6vw, 27px);
+    font-weight: 900;
+    color: #fff;
+    -webkit-text-stroke: 4px #2B3445;
+    paint-order: stroke fill;
+    text-shadow: 0 2px 0 #2B3445;
+  }
+  .split-bar {
+    width: min(56vw, 210px);
+    height: 6px;
+    margin-top: 5px;
+    border-radius: 99px;
+    overflow: hidden;
+    display: flex;
+    transform: skewX(-18deg);
+  }
+  .split-bar .sb-l { flex: 1; background: #42A5F5; }
+  .split-bar .sb-r { flex: 1; background: #EF5350; }
+
+  /* Connected Category Tabs */
+  .tabs-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    padding: 0 2px;
+    align-items: end;
+  }
+  .tab-btn {
+    border: none;
+    background: var(--tab-off);
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 900;
+    padding: 10px 6px;
+    border-radius: 14px;
+    margin-bottom: 6px;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+  }
+  .tab-btn.active {
+    background: var(--tab-on);
+    border-radius: 16px 16px 0 0;
+    margin-bottom: 0;
+    padding: 12px 6px 14px;
+  }
+
+  /* Main White/Dark Canvas + 2-Col Grid */
+  .canvas-body {
+    flex: 1;
+    min-height: 0;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .conn-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px 4px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .p-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 2px solid var(--border);
+  }
+  .p-chip.on.p1 { border-color: var(--p1); color: var(--p1); }
+  .p-chip.on.p2 { border-color: var(--p2); color: var(--p2); }
+  .p-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.4; }
+  .p-chip.on .p-dot { opacity: 1; }
+
+  .games-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 15px;
+    padding: 16px 14px 140px;
+    align-content: start;
+  }
+
+  .gcard {
+    aspect-ratio: 1;
+    border-radius: 22px;
+    border: 4px solid #2B3445;
+    box-shadow: 0 5px 0 rgba(0, 0, 0, 0.18);
+    position: relative;
+    cursor: pointer;
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    transition: transform 0.08s;
+  }
+  [data-theme="dark"] .gcard {
+    box-shadow: 0 5px 0 rgba(0, 0, 0, 0.45), 0 0 14px rgba(0, 0, 0, 0.25);
+  }
+  .gcard:active { transform: translateY(2px) scale(0.98); }
+  .gcard.v1 { outline: 4px solid var(--p1); outline-offset: 2px; }
+  .gcard.v2 { outline: 4px solid var(--p2); outline-offset: 2px; }
+  .gcard.v1.v2 { outline: 4px solid #66B85C; outline-offset: 2px; }
+
+  .gcard-art {
+    position: absolute;
+    inset: 0;
+    border-radius: 18px;
+    overflow: hidden;
+  }
+  .gcard-art svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .gcard-grad {
+    position: absolute;
+    inset: 0;
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(0,0,0,0) 48%, rgba(12,18,28,0.68) 100%);
+    pointer-events: none;
+  }
+  .gcard-title {
+    position: relative;
+    z-index: 2;
+    padding: 0 11px 10px;
+    font-size: clamp(14px, 4vw, 17px);
+    font-weight: 900;
+    line-height: 1.05;
+    text-transform: uppercase;
+    color: #FFFFFF;
+    -webkit-text-stroke: 4px #1E2430;
+    paint-order: stroke fill;
+    text-shadow: 0 2px 0 #1E2430;
+    word-break: break-word;
+  }
+
+  /* Floating Badges */
+  .badge-new {
+    position: absolute;
+    top: -12px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #1B2436;
+    color: #FFD600;
+    border: 3px solid #FFFFFF;
+    border-radius: 999px;
+    padding: 2px 11px;
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+    z-index: 5;
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.25);
+  }
+  [data-theme="dark"] .badge-new { border-color: #1B2433; }
+
+  .badge-circle {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #6A1B9A;
+    border: 2px solid #FFFFFF;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 4;
+    box-shadow: 0 2px 0 rgba(0,0,0,0.28);
+  }
+  .badge-circle.coop { background: #E65100; }
+
+  .vote-pills {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 4px;
+    z-index: 4;
+  }
+  .vtag {
+    font-size: 10px;
+    font-weight: 900;
+    padding: 3px 7px;
+    border-radius: 999px;
+    border: 2px solid #fff;
+    color: #fff;
+    box-shadow: 0 2px 0 rgba(0,0,0,0.3);
+  }
+  .vtag.p1 { background: var(--p1); }
+  .vtag.p2 { background: var(--p2); }
+
+  /* Floating Launch / Ready Pill above footer */
+  .launch-bar {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 78px;
+    width: min(92vw, 480px);
+    z-index: 25;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg);
+    border: 3px solid var(--border);
+    border-radius: 18px;
+    padding: 8px 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+  }
+  .launch-bar.show { display: flex; }
+  .launch-info {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .launch-bar .btn { padding: 8px 14px; font-size: 13px; border-radius: 12px; }
+
+  /* Fixed Bottom Scoreboard & Tournament Bar */
+  .bot-bar {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100%;
+    max-width: 520px;
+    height: 66px;
+    background: var(--footer-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    z-index: 30;
+    box-shadow: 0 -4px 18px rgba(0,0,0,0.22);
+  }
+  .pawn-wrap {
+    position: relative;
+    width: 68px;
+    height: 78px;
+    margin-top: -22px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .pawn-svg {
+    width: 66px;
+    height: 78px;
+    filter: drop-shadow(0 3px 0 rgba(0,0,0,0.35));
+  }
+  .pawn-score {
+    position: absolute;
+    bottom: 9px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 22px;
+    font-weight: 900;
+    color: #FFFFFF;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.35);
+    pointer-events: none;
+  }
+  .tourn-btn {
+    flex: 1;
+    margin: 0 10px;
+    height: 48px;
+    background: #66B85C;
+    border: 2px solid #468A3E;
+    border-bottom: 5px solid #468A3E;
+    border-radius: 15px;
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 900;
+    line-height: 1.05;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: transform 0.08s, border-bottom-width 0.08s, opacity 0.2s;
+  }
+  .tourn-btn:active:not(:disabled) { transform: translateY(2px); border-bottom-width: 3px; }
+  .tourn-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .trophy-ico { width: 22px; height: 22px; flex-shrink: 0; }
+
+  /* Settings Modal */
+  .set-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 2px solid var(--border);
+    border-radius: 13px;
+    margin-bottom: 10px;
+    font-size: 14px;
+    font-weight: 800;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Header -->
+  <header class="home-hdr">
+    <div class="hdr-row">
+      <button id="btn-settings" class="sq-btn" type="button" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M19.4 13a7.7 7.7 0 0 0 .1-1 7.7 7.7 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.7 7.7 0 0 0-.1 1 7.7 7.7 0 0 0 .1 1l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6ZM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5Z"/>
+        </svg>
+      </button>
+
+      <div class="brand-wrap">
+        <div class="brand-title">
+          <span class="brand-two">2</span>
+          <span>PLAYER GAMES</span>
+        </div>
+        <div class="split-bar">
+          <div class="sb-l"></div>
+          <div class="sb-r"></div>
+        </div>
+      </div>
+
+      <button id="btn-theme" class="sq-btn" type="button" aria-label="Toggle Theme">
+        <svg id="theme-ico" viewBox="0 0 24 24" fill="currentColor"></svg>
+      </button>
+    </div>
+
+    <!-- Connected Category Tabs -->
+    <div class="tabs-row">
+      <button class="tab-btn active" data-tab="all" type="button">All</button>
+      <button class="tab-btn" data-tab="classic" type="button">Classic</button>
+      <button class="tab-btn" data-tab="chaos" type="button">Chaos</button>
+    </div>
+  </header>
+
+  <!-- Main Grid Canvas -->
+  <section class="canvas-body">
+    <div class="conn-strip">
+      <span id="chip-p1" class="p-chip p1"><span class="p-dot"></span>P1: <b id="st-p1">WAIT</b></span>
+      <span id="you-badge" style="font-weight:900">YOU: ...</span>
+      <span id="chip-p2" class="p-chip p2"><span class="p-dot"></span>P2: <b id="st-p2">WAIT</b></span>
+    </div>
+
+    <div id="games-grid" class="games-grid scroll-y"></div>
+  </section>
+
+  <!-- Floating Ready/Launch Bar -->
+  <div id="launch-bar" class="launch-bar">
+    <div id="launch-info" class="launch-info">Pick a game to play</div>
+    <button id="join-btn" class="btn btn-accent" type="button" style="display:none">JOIN</button>
+    <button id="ready-btn" class="btn btn-primary" type="button">READY</button>
+  </div>
+
+  <!-- Fixed Bottom Scoreboard & Tournament Bar -->
+  <footer class="bot-bar">
+    <div class="pawn-wrap">
+      <svg class="pawn-svg" viewBox="0 0 64 76">
+        <circle cx="32" cy="20" r="15" fill="#EF5350" stroke="#B71C1C" stroke-width="3"/>
+        <path d="M12 68c0-15 8-26 20-26s20 11 20 26c0 4-3 6-7 6H19c-4 0-7-2-7-6z" fill="#EF5350" stroke="#B71C1C" stroke-width="3"/>
+        <circle cx="27" cy="14" r="4" fill="rgba(255,255,255,0.35)"/>
+      </svg>
+      <div id="score-p1" class="pawn-score">0</div>
+    </div>
+
+    <button id="tourn-btn" class="tourn-btn" type="button" disabled>
+      <svg class="trophy-ico" viewBox="0 0 24 24" fill="#FFD54F" stroke="#795500" stroke-width="1.5">
+        <path d="M7 4h10v6a5 5 0 0 1-10 0V4zM7 6H4v3a3 3 0 0 0 3 3M17 6h3v3a3 3 0 0 1-3 3M12 15v4M8 21h8"/>
+      </svg>
+      <span>PLAY<br>TOURNAMENT</span>
+      <svg class="trophy-ico" viewBox="0 0 24 24" fill="#FFD54F" stroke="#795500" stroke-width="1.5">
+        <path d="M7 4h10v6a5 5 0 0 1-10 0V4zM7 6H4v3a3 3 0 0 0 3 3M17 6h3v3a3 3 0 0 1-3 3M12 15v4M8 21h8"/>
+      </svg>
+    </button>
+
+    <div class="pawn-wrap">
+      <svg class="pawn-svg" viewBox="0 0 64 76">
+        <circle cx="32" cy="20" r="15" fill="#42A5F5" stroke="#1565C0" stroke-width="3"/>
+        <path d="M12 68c0-15 8-26 20-26s20 11 20 26c0 4-3 6-7 6H19c-4 0-7-2-7-6z" fill="#42A5F5" stroke="#1565C0" stroke-width="3"/>
+        <circle cx="27" cy="14" r="4" fill="rgba(255,255,255,0.35)"/>
+      </svg>
+      <div id="score-p2" class="pawn-score">0</div>
+    </div>
+  </footer>
+</div>
+
+<!-- Settings Modal -->
+<div id="set-overlay" class="overlay">
+  <div class="modal">
+    <h2>ARCADE SETTINGS</h2>
+    <p id="set-esp">ESP32 Link: Connecting...</p>
+    <div class="set-row">
+      <span>Sound Effects</span>
+      <button id="set-sfx" class="btn btn-ok" type="button" style="padding:7px 14px">ON</button>
+    </div>
+    <div class="set-row">
+      <span>Vibration</span>
+      <button id="set-vibe" class="btn btn-ok" type="button" style="padding:7px 14px">ON</button>
+    </div>
+    <div class="set-row">
+      <span>Session Scores</span>
+      <button id="set-reset" class="btn btn-accent" type="button" style="padding:7px 14px">RESET</button>
+    </div>
+    <button id="set-close" class="btn btn-primary" type="button" style="width:100%;margin-top:6px">DONE</button>
+  </div>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const GAMES = [
+  // 8 NEW CHAOS & PARTY GAMES
+  { id: 'glitch', name: 'Glitch Runner', cat: 'chaos', isNew: true, badge: '2P', bg: '#1E88E5', bd: '#0D47A1',
+    art: '<rect width="120" height="120" fill="#182238"/><path d="M40 0v120M80 0v120" stroke="#394B70" stroke-width="3" stroke-dasharray="8 8"/><rect x="12" y="18" width="22" height="18" rx="4" fill="#EF5350"/><circle cx="99" cy="36" r="11" fill="#FFD600"/><path d="M60 54l16 32-16-8-16 8z" fill="#42A5F5" stroke="#fff" stroke-width="3"/>' },
+  { id: 'defusal', name: 'Bomb Defusal', cat: 'chaos', isNew: true, badge: 'CO-OP', bg: '#37474F', bd: '#1C262B',
+    art: '<rect width="120" height="120" fill="#2E3B43"/><rect x="18" y="24" width="84" height="58" rx="10" fill="#455A64" stroke="#10181D" stroke-width="4"/><rect x="28" y="34" width="42" height="22" rx="4" fill="#111"/><text x="49" y="50" text-anchor="middle" fill="#EF5350" font-size="14" font-weight="900" font-family="monospace">00:42</text><path d="M78 38c14 0 18 8 18 14M78 46c14 0 18 14 18 22M78 54c12 0 14 16 14 24" stroke="#FFD600" stroke-width="4" fill="none"/><path d="M78 42c10 0 14 12 14 26" stroke="#EF5350" stroke-width="4" fill="none"/>' },
+  { id: 'turf', name: 'Turf War', cat: 'chaos', isNew: true, badge: '2P', bg: '#7CB342', bd: '#33691E',
+    art: '<rect width="120" height="120" fill="#689F38"/><path d="M0 0h62c8 24-12 36 4 54s-8 30-26 24H0z" fill="#EF5350"/><path d="M120 120H54c-10-20 14-36-2-52s14-34 32-34h36z" fill="#42A5F5"/><circle cx="34" cy="36" r="14" fill="#fff" stroke="#1E2430" stroke-width="4"/><circle cx="84" cy="64" r="14" fill="#fff" stroke="#1E2430" stroke-width="4"/>' },
+  { id: 'tug', name: 'Laser Tug', cat: 'chaos', isNew: true, badge: '2P', bg: '#283593', bd: '#121858',
+    art: '<rect width="120" height="120" fill="#1F294D"/><line x1="60" y1="8" x2="60" y2="112" stroke="#4D5F99" stroke-width="3" stroke-dasharray="6 6"/><rect x="8" y="42" width="48" height="16" rx="8" fill="#EF5350"/><rect x="64" y="42" width="48" height="16" rx="8" fill="#42A5F5"/><circle cx="60" cy="50" r="15" fill="#FFD600" stroke="#fff" stroke-width="4"/>' },
+  { id: 'sketch', name: 'Speed Sketch', cat: 'chaos', isNew: true, badge: '2P', bg: '#8E24AA', bd: '#4A148C',
+    art: '<rect width="120" height="120" fill="#7B1FA2"/><rect x="16" y="16" width="88" height="62" rx="10" fill="#FFF" stroke="#311B92" stroke-width="3"/><path d="M30 56c10-22 24-22 32-4s16 8 24-14" stroke="#EF5350" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M74 26l16-10 8 8-16 10-10 2z" fill="#FFD600" stroke="#1E2430" stroke-width="2.5"/>' },
+  { id: 'balloon', name: 'Balloon Pop', cat: 'chaos', isNew: true, badge: '2P', bg: '#EC407A', bd: '#880E4F',
+    art: '<rect width="120" height="120" fill="#D81B60"/><ellipse cx="60" cy="44" rx="28" ry="33" fill="#FF7043" stroke="#1E2430" stroke-width="4"/><ellipse cx="50" cy="32" rx="7" ry="11" fill="rgba(255,255,255,0.45)"/><path d="M60 77l-6 7h12z" fill="#FF7043"/><path d="M60 84c-4 10 6 14 2 24" stroke="#fff" stroke-width="3" fill="none"/>' },
+  { id: 'fingertrap', name: 'Finger Trap', cat: 'chaos', isNew: true, badge: '2P', bg: '#00897B', bd: '#004D40',
+    art: '<rect width="120" height="120" fill="#00796B"/><circle cx="60" cy="52" r="34" fill="rgba(255,255,255,0.18)" stroke="#80CBC4" stroke-width="4"/><circle cx="60" cy="52" r="18" fill="#FFD600" stroke="#1E2430" stroke-width="4"/><circle cx="60" cy="52" r="6" fill="#EF5350"/>' },
+  { id: 'stroop', name: 'Stroop Panic', cat: 'chaos', isNew: true, badge: '2P', bg: '#5E35B1', bd: '#311B92',
+    art: '<rect width="120" height="120" fill="#4527A0"/><rect x="14" y="18" width="92" height="36" rx="10" fill="#fff"/><text x="60" y="42" text-anchor="middle" fill="#EF5350" font-size="20" font-weight="900">BLUE</text><rect x="20" y="62" width="36" height="18" rx="6" fill="#42A5F5"/><rect x="64" y="62" width="36" height="18" rx="6" fill="#EF5350"/>' },
+
+  // 10 CLASSIC GAMES
+  { id: 'hockey', name: 'Air Hockey', cat: 'classic', bg: '#263238', bd: '#11171A',
+    art: '<rect width="120" height="120" fill="#1C2630"/><line x1="0" y1="60" x2="120" y2="60" stroke="#37474F" stroke-width="3"/><circle cx="60" cy="60" r="18" fill="none" stroke="#37474F" stroke-width="3"/><circle cx="38" cy="30" r="14" fill="#42A5F5" stroke="#fff" stroke-width="3"/><circle cx="82" cy="72" r="14" fill="#EF5350" stroke="#fff" stroke-width="3"/><circle cx="58" cy="52" r="8" fill="#FFD600"/>' },
+  { id: 'battleship', name: 'Battleship', cat: 'classic', bg: '#0288D1', bd: '#014F86',
+    art: '<rect width="120" height="120" fill="#0277BD"/><path d="M0 30h120M0 60h120M0 90h120M30 0v120M60 0v120M90 0v120" stroke="rgba(255,255,255,0.22)" stroke-width="2"/><rect x="20" y="34" width="66" height="22" rx="10" fill="#546E7A" stroke="#1E2430" stroke-width="3"/><circle cx="45" cy="45" r="9" fill="#EF5350" stroke="#FFD600" stroke-width="3"/>' },
+  { id: 'uttt', name: 'Ultimate TTT', cat: 'classic', bg: '#3949AB', bd: '#1A237E',
+    art: '<rect width="120" height="120" fill="#303F9F"/><path d="M42 14v92M78 14v92M14 42h92M14 78h92" stroke="#C5CAE9" stroke-width="5" stroke-linecap="round"/><path d="M20 20l14 14M34 20L20 34" stroke="#EF5350" stroke-width="5" stroke-linecap="round"/><circle cx="60" cy="60" r="10" fill="none" stroke="#42A5F5" stroke-width="5"/>' },
+  { id: 'bomb', name: 'Bomb Pass', cat: 'classic', bg: '#F4511E', bd: '#9A2E0D',
+    art: '<rect width="120" height="120" fill="#D84315"/><circle cx="54" cy="58" r="28" fill="#263238" stroke="#111" stroke-width="4"/><path d="M74 36l14-14" stroke="#FFD600" stroke-width="5" stroke-linecap="round"/><circle cx="92" cy="18" r="8" fill="#FFD600"/><circle cx="45" cy="48" r="6" fill="rgba(255,255,255,0.3)"/>' },
+  { id: 'memory', name: 'Memory Match', cat: 'classic', bg: '#7E57C2', bd: '#4527A0',
+    art: '<rect width="120" height="120" fill="#5E35B1"/><rect x="18" y="18" width="36" height="48" rx="8" fill="#fff" stroke="#1E2430" stroke-width="3"/><rect x="66" y="30" width="36" height="48" rx="8" fill="#fff" stroke="#1E2430" stroke-width="3"/><text x="36" y="50" text-anchor="middle" font-size="22">⭐</text><text x="84" y="62" text-anchor="middle" font-size="22">⭐</text>' },
+  { id: 'blockblast', name: 'Block Blast', cat: 'classic', bg: '#43A047', bd: '#1B5E20',
+    art: '<rect width="120" height="120" fill="#2E7D32"/><rect x="20" y="20" width="24" height="24" rx="4" fill="#FFD600" stroke="#1E2430" stroke-width="3"/><rect x="46" y="20" width="24" height="24" rx="4" fill="#FFD600" stroke="#1E2430" stroke-width="3"/><rect x="46" y="46" width="24" height="24" rx="4" fill="#42A5F5" stroke="#1E2430" stroke-width="3"/><rect x="72" y="46" width="24" height="24" rx="4" fill="#EF5350" stroke="#1E2430" stroke-width="3"/>' },
+  { id: 'dots', name: 'Dots & Boxes', cat: 'classic', bg: '#EC407A', bd: '#880E4F',
+    art: '<rect width="120" height="120" fill="#AD1457"/><rect x="30" y="26" width="56" height="56" fill="rgba(66,165,245,0.45)"/><path d="M30 26h56v56H30z" fill="none" stroke="#42A5F5" stroke-width="5"/><circle cx="30" cy="26" r="7" fill="#fff"/><circle cx="86" cy="26" r="7" fill="#fff"/><circle cx="30" cy="82" r="7" fill="#fff"/><circle cx="86" cy="82" r="7" fill="#fff"/>' },
+  { id: 'tron', name: 'Tron Cycles', cat: 'classic', bg: '#1565C0', bd: '#0D2C6B',
+    art: '<rect width="120" height="120" fill="#101C36"/><path d="M16 74V34h40v30h36" stroke="#42A5F5" stroke-width="7" fill="none" stroke-linecap="round"/><path d="M104 28v52H64V56" stroke="#EF5350" stroke-width="7" fill="none" stroke-linecap="round"/><circle cx="92" cy="64" r="6" fill="#fff"/>' },
+  { id: 'quickdraw', name: 'Quick Draw', cat: 'classic', bg: '#E53935', bd: '#8E0000',
+    art: '<rect width="120" height="120" fill="#C62828"/><polygon points="68,14 34,60 58,60 50,96 86,48 62,48" fill="#FFD600" stroke="#1E2430" stroke-width="4"/>' },
+  { id: 'connect4', name: 'Connect Four', cat: 'classic', bg: '#1E88E5', bd: '#0D47A1',
+    art: '<rect width="120" height="120" fill="#1565C0"/><circle cx="34" cy="36" r="13" fill="#EF5350" stroke="#0D47A1" stroke-width="3"/><circle cx="60" cy="36" r="13" fill="#FFD600" stroke="#0D47A1" stroke-width="3"/><circle cx="86" cy="36" r="13" fill="#0D2C6B"/><circle cx="34" cy="66" r="13" fill="#FFD600"/><circle cx="60" cy="66" r="13" fill="#EF5350"/><circle cx="86" cy="66" r="13" fill="#FFD600"/>' }
+];
+
+let activeTab = 'all';
+const grid = document.getElementById('games-grid');
+const readyBtn = document.getElementById('ready-btn');
+const joinBtn = document.getElementById('join-btn');
+const launchBar = document.getElementById('launch-bar');
+const launchInfo = document.getElementById('launch-info');
+const tournBtn = document.getElementById('tourn-btn');
+const themeIco = document.getElementById('theme-ico');
+const cardEls = new Map();
+
+function gameTitle(id) {
+  const g = GAMES.find(x => x.id === id);
+  return g ? g.name : '';
+}
+
+function updateThemeIcon() {
+  const dark = ArcadeWS.getTheme() === 'dark';
+  themeIco.innerHTML = dark
+    ? '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+    : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+}
+
+function buildGrid() {
+  grid.innerHTML = '';
+  cardEls.clear();
+  const list = activeTab === 'all' ? GAMES : GAMES.filter(g => g.cat === activeTab);
+  for (const g of list) {
+    const card = document.createElement('div');
+    card.className = 'gcard';
+    card.style.background = g.bg;
+    card.style.borderColor = g.bd;
+
+    card.innerHTML = `
+      ${g.isNew ? '<div class="badge-new">NEW!</div>' : ''}
+      ${g.badge ? `<div class="badge-circle ${g.badge === 'CO-OP' ? 'coop' : ''}">${g.badge}</div>` : ''}
+      <div class="vote-pills"></div>
+      <div class="gcard-art"><svg viewBox="0 0 120 120" preserveAspectRatio="xMidYMid slice">${g.art}</svg></div>
+      <div class="gcard-grad"></div>
+      <div class="gcard-title">${g.name}</div>
+    `;
+    card.onclick = () => {
+      if (!ArcadeWS.isPlayer()) return;
+      SFX.click();
+      const r = ArcadeWS.room();
+      const role = ArcadeWS.role();
+      const myVote = role === 'P1' ? r.v1 : r.v2;
+      const myReady = role === 'P1' ? r.r1 : r.r2;
+      if (myVote === g.id) {
+        ArcadeWS.send({ t: 'ready', v: !myReady });
+      } else {
+        ArcadeWS.send({ t: 'vote', g: g.id });
+      }
+    };
+    grid.appendChild(card);
+    cardEls.set(g.id, card);
+  }
+  updateCardVotes(ArcadeWS.room());
+}
+
+function updateCardVotes(room) {
+  for (const [id, card] of cardEls.entries()) {
+    const v1 = room.v1 === id;
+    const v2 = room.v2 === id;
+    card.classList.toggle('v1', v1);
+    card.classList.toggle('v2', v2);
+    const pills = card.querySelector('.vote-pills');
+    if (pills) {
+      pills.innerHTML = (v1 ? '<span class="vtag p1">P1</span>' : '') + (v2 ? '<span class="vtag p2">P2</span>' : '');
+    }
+  }
+}
+
+function updateUI(room) {
+  const role = ArcadeWS.role();
+  document.getElementById('score-p1').textContent = room.s1 ?? 0;
+  document.getElementById('score-p2').textContent = room.s2 ?? 0;
+
+  const cp1 = document.getElementById('chip-p1');
+  const cp2 = document.getElementById('chip-p2');
+  cp1.classList.toggle('on', !!room.p1);
+  cp2.classList.toggle('on', !!room.p2);
+  document.getElementById('st-p1').textContent = !room.p1 ? 'WAIT' : (room.r1 ? 'READY' : 'ON');
+  document.getElementById('st-p2').textContent = !room.p2 ? 'WAIT' : (room.r2 ? 'READY' : 'ON');
+
+  const yb = document.getElementById('you-badge');
+  yb.textContent = role === 'SPEC' ? 'SPECTATOR' : `YOU: ${role}`;
+  yb.style.color = role === 'P1' ? 'var(--p1)' : role === 'P2' ? 'var(--p2)' : 'var(--warn)';
+
+  const bothOn = !!(room.p1 && room.p2);
+  tournBtn.disabled = !(bothOn && ArcadeWS.isPlayer());
+
+  updateCardVotes(room);
+
+  if (!ArcadeWS.isPlayer()) {
+    launchBar.classList.toggle('show', role === 'SPEC');
+    launchInfo.textContent = 'Spectator Mode (2 players already connected)';
+    readyBtn.style.display = 'none';
+    joinBtn.style.display = 'none';
+    return;
+  }
+
+  const myVote = role === 'P1' ? room.v1 : room.v2;
+  const oppVote = role === 'P1' ? room.v2 : room.v1;
+  const myReady = role === 'P1' ? room.r1 : room.r2;
+  const oppName = role === 'P1' ? 'P2' : 'P1';
+
+  if (!myVote && !oppVote) {
+    launchBar.classList.remove('show');
+    return;
+  }
+
+  launchBar.classList.add('show');
+  if (oppVote && myVote !== oppVote) {
+    joinBtn.style.display = '';
+    joinBtn.textContent = `JOIN ${gameTitle(oppVote).split(' ')[0].toUpperCase()}`;
+    joinBtn.dataset.opp = oppVote;
+
+    if (myVote) {
+      readyBtn.style.display = '';
+      readyBtn.className = 'btn ' + (myReady ? 'btn-ok' : 'btn-primary');
+      readyBtn.textContent = myReady ? 'READY ✓' : 'READY';
+      launchInfo.textContent = `You: ${gameTitle(myVote)} • ${oppName}: ${gameTitle(oppVote)}`;
+    } else {
+      readyBtn.style.display = 'none';
+      launchInfo.textContent = `${oppName} picked ${gameTitle(oppVote)}`;
+    }
+  } else {
+    joinBtn.style.display = 'none';
+    joinBtn.dataset.opp = '';
+    readyBtn.style.display = '';
+    readyBtn.className = 'btn ' + (myReady ? 'btn-ok' : 'btn-primary');
+    readyBtn.textContent = myReady ? 'READY ✓' : 'READY UP';
+    launchInfo.textContent = room.v1 === room.v2
+      ? (myReady ? `Ready! Waiting for ${oppName}...` : `Both picked ${gameTitle(myVote)}!`)
+      : `${gameTitle(myVote)} (waiting ${oppName})`;
+  }
+}
+
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    SFX.click();
+    activeTab = btn.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    buildGrid();
+  };
+});
+
+joinBtn.onclick = () => {
+  if (!ArcadeWS.isPlayer()) return;
+  const g = joinBtn.dataset.opp;
+  if (!g) return;
+  SFX.click();
+  ArcadeWS.send({ t: 'join_ready', g });
+};
+
+readyBtn.onclick = () => {
+  if (!ArcadeWS.isPlayer()) return;
+  SFX.click();
+  const r = ArcadeWS.room();
+  const myReady = ArcadeWS.role() === 'P1' ? r.r1 : r.r2;
+  ArcadeWS.send({ t: 'ready', v: !myReady });
+};
+
+tournBtn.onclick = () => {
+  if (!ArcadeWS.isPlayer()) return;
+  const r = ArcadeWS.room();
+  if (!(r.p1 && r.p2)) return;
+  SFX.goal();
+  const pool = (activeTab === 'all' ? GAMES : GAMES.filter(g => g.cat === activeTab)).map(g => g.id);
+  const src = pool.length >= 3 ? [...pool] : GAMES.map(g => g.id);
+  for (let i = src.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [src[i], src[j]] = [src[j], src[i]];
+  }
+  ArcadeWS.send({ t: 'tourn_start', games: src.slice(0, 3) });
+};
+
+document.getElementById('btn-theme').onclick = () => {
+  SFX.click();
+  ArcadeWS.toggleTheme();
+  updateThemeIcon();
+};
+
+// Settings Modal
+const setOv = document.getElementById('set-overlay');
+const setSfx = document.getElementById('set-sfx');
+const setVibe = document.getElementById('set-vibe');
+
+function refreshSettingsModal() {
+  const r = ArcadeWS.room();
+  document.getElementById('set-esp').textContent =
+    `ESP32: ${ArcadeWS.isConnected() ? 'Online (192.168.4.1)' : 'Reconnecting...'} • Specs: ${r.specs || 0}`;
+  const m = SFX.isMuted();
+  setSfx.textContent = m ? 'OFF' : 'ON';
+  setSfx.className = 'btn ' + (m ? '' : 'btn-ok');
+  const v = SFX.isVibeOn();
+  setVibe.textContent = v ? 'ON' : 'OFF';
+  setVibe.className = 'btn ' + (v ? 'btn-ok' : '');
+}
+
+document.getElementById('btn-settings').onclick = () => {
+  SFX.click();
+  refreshSettingsModal();
+  setOv.classList.add('show');
+};
+document.getElementById('set-close').onclick = () => { SFX.click(); setOv.classList.remove('show'); };
+setSfx.onclick = () => { SFX.toggleMute(); refreshSettingsModal(); };
+setVibe.onclick = () => { SFX.toggleVibe(); refreshSettingsModal(); };
+document.getElementById('set-reset').onclick = () => {
+  SFX.click();
+  if (ArcadeWS.isPlayer()) ArcadeWS.send({ t: 'reset_scores' });
+  setOv.classList.remove('show');
+};
+
+updateThemeIcon();
+buildGrid();
+ArcadeWS.init('lobby', {
+  onWelcome: () => updateUI(ArcadeWS.room()),
+  onRoom: (room) => { updateUI(room); if (setOv.classList.contains('show')) refreshSettingsModal(); }
+});
+</script>
+</body>
+</html>

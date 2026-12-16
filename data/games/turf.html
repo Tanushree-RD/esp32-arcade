@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Turf War</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  .cov-wrap {
+    width: min(92vw, 350px);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .cov-nums {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 900;
+  }
+  .cov-bar {
+    height: 16px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    border: 3px solid var(--border);
+    overflow: hidden;
+    display: flex;
+  }
+  .cov-p1 { background: var(--p1); height: 100%; transition: width 0.15s; }
+  .cov-mid { flex: 1; }
+  .cov-p2 { background: var(--p2); height: 100%; transition: width 0.15s; }
+  canvas {
+    width: min(88vw, 336px);
+    height: min(62dvh, 420px);
+    background: #141B29;
+    border: 4px solid var(--border);
+    border-radius: 18px;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" style="justify-content:space-evenly">
+    <div id="status" class="status-banner">30s TURF WAR — DRAG TO PAINT!</div>
+    <div class="cov-wrap">
+      <div class="cov-nums">
+        <span style="color:var(--p1)">P1: <span id="pct1">0%</span></span>
+        <span id="timer-lbl" style="font-weight:900">30s</span>
+        <span style="color:var(--p2)">P2: <span id="pct2">0%</span></span>
+      </div>
+      <div class="cov-bar">
+        <div id="bar1" class="cov-p1" style="width:0%"></div>
+        <div class="cov-mid"></div>
+        <div id="bar2" class="cov-p2" style="width:0%"></div>
+      </div>
+    </div>
+    <canvas id="cv" width="320" height="400"></canvas>
+  </main>
+</div>
+
+<script src="/sfx.js"></script>
+<script src="/ws.js"></script>
+<script>
+const COLS = 16, ROWS = 20, CELL = 20;
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const statusEl = document.getElementById('status');
+
+let grid, p1, p2, tgt, timeLeft, running, over;
+let clockInt = null, lastSend = 0, lastCellKey = '';
+
+function resetGame() {
+  clearInterval(clockInt);
+  grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  p1 = { x: 60, y: 340 };
+  p2 = { x: 260, y: 60 };
+  tgt = null;
+  timeLeft = 30;
+  running = false;
+  over = false;
+  lastCellKey = '';
+  stampBrush(p1.x, p1.y, 1);
+  stampBrush(p2.x, p2.y, 2);
+  updateBars();
+  draw();
+  maybeStart();
+}
+
+function maybeStart() {
+  const r = ArcadeWS.room();
+  if (ArcadeWS.role() === 'P1' && r.p1 && r.p2 && !running && !over) {
+    running = true;
+    ArcadeWS.move({ op: 'go' });
+    clockInt = setInterval(() => {
+      if (!running || over) { clearInterval(clockInt); return; }
+      timeLeft = Math.max(0, timeLeft - 1);
+      ArcadeWS.move({ op: 'tk', s: timeLeft });
+      document.getElementById('timer-lbl').textContent = `${timeLeft}s`;
+      if (timeLeft <= 5 && timeLeft > 0) SFX.beep(3);
+      if (timeLeft <= 0) finishGame();
+    }, 1000);
+    updateStatus();
+  } else {
+    updateStatus();
+  }
+}
+
+function updateStatus() {
+  if (over) return;
+  statusEl.className = 'status-banner ' + (running ? 'ok' : 'warn');
+  statusEl.textContent = running ? 'DRAG FINGER TO PAINT TERRITORY!' : 'Waiting for both painters...';
+}
+
+function stampBrush(x, y, who) {
+  const cc = Math.max(0, Math.min(COLS - 1, Math.floor(x / CELL)));
+  const rr = Math.max(0, Math.min(ROWS - 1, Math.floor(y / CELL)));
+  const offsets = [[0,0],[-1,0],[1,0],[0,-1],[0,1]];
+  let changed = false;
+  for (const [dr, dc] of offsets) {
+    const r = rr + dr, c = cc + dc;
+    if (r >= 0 && r < ROWS && c >= 0 && c < COLS && grid[r][c] !== who) {
+      grid[r][c] = who;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function calcPct() {
+  let c1 = 0, c2 = 0, total = ROWS * COLS;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (grid[r][c] === 1) c1++;
+      else if (grid[r][c] === 2) c2++;
+    }
+  }
+  return { p1p: Math.round((c1 / total) * 100), p2p: Math.round((c2 / total) * 100) };
+}
+
+function updateBars() {
+  const { p1p, p2p } = calcPct();
+  document.getElementById('pct1').textContent = p1p + '%';
+  document.getElementById('pct2').textContent = p2p + '%';
+  document.getElementById('bar1').style.width = p1p + '%';
+  document.getElementById('bar2').style.width = p2p + '%';
+  document.getElementById('timer-lbl').textContent = `${timeLeft}s`;
+}
+
+function finishGame(forced) {
+  if (over) return;
+  over = true;
+  running = false;
+  clearInterval(clockInt);
+  const res = forced || calcPct();
+  const winner = res.p1p > res.p2p ? 'P1' : (res.p2p > res.p1p ? 'P2' : 'DRAW');
+  const role = ArcadeWS.role();
+  if (role === 'P1') {
+    ArcadeWS.move({ op: 'end', p1p: res.p1p, p2p: res.p2p });
+    ArcadeWS.score(winner);
+  }
+  if (winner === 'DRAW') SFX.miss();
+  else if (role === winner) SFX.win();
+  else if (ArcadeWS.isPlayer()) SFX.lose();
+  SFX.vibe(80);
+  ArcadeWS.showResult(
+    winner === 'DRAW' ? 'TIE PAINT!' : (role === winner ? 'TURF VICTORY!' : (role === 'SPEC' ? `${winner} WINS!` : 'OUTPAINTED!')),
+    `Coverage — P1: ${res.p1p}% | P2: ${res.p2p}%`
+  );
+}
+
+function draw() {
+  ctx.fillStyle = '#141B29';
+  ctx.fillRect(0, 0, 320, 400);
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const v = grid[r][c];
+      if (!v) continue;
+      ctx.fillStyle = v === 1 ? '#EF5350' : '#42A5F5';
+      ctx.fillRect(c * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
+    }
+  }
+
+  // Draw P1 & P2 sprayers
+  [[p1, '#EF5350', '#B71C1C'], [p2, '#42A5F5', '#1565C0']].forEach(([p, fill, stroke]) => {
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = fill;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.fill();
+  });
+}
+
+function moveToPointer(ev) {
+  const role = ArcadeWS.role();
+  if (!running || over || (role !== 'P1' && role !== 'P2')) return;
+  const rect = cv.getBoundingClientRect();
+  const x = Math.max(8, Math.min(312, ((ev.clientX - rect.left) / rect.width) * 320));
+  const y = Math.max(8, Math.min(392, ((ev.clientY - rect.top) / rect.height) * 400));
+  tgt = { x, y };
+}
+
+let dragging = false;
+cv.addEventListener('pointerdown', (e) => { dragging = true; cv.setPointerCapture(e.pointerId); moveToPointer(e); });
+cv.addEventListener('pointermove', (e) => { if (dragging) moveToPointer(e); });
+cv.addEventListener('pointerup', () => { dragging = false; tgt = null; });
+
+function loop() {
+  const role = ArcadeWS.role();
+  if (running && !over && tgt && (role === 'P1' || role === 'P2')) {
+    const me = role === 'P1' ? p1 : p2;
+    const dx = tgt.x - me.x, dy = tgt.y - me.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 2) {
+      const spd = Math.min(d, 7.5);
+      me.x += (dx / d) * spd;
+      me.y += (dy / d) * spd;
+    }
+    const changed = stampBrush(me.x, me.y, role === 'P1' ? 1 : 2);
+    const now = performance.now();
+    const cKey = `${Math.floor(me.x / 10)},${Math.floor(me.y / 10)}`;
+    if ((changed || cKey !== lastCellKey) && now - lastSend >= 36) {
+      lastSend = now;
+      lastCellKey = cKey;
+      if (changed) SFX.place();
+      ArcadeWS.move({ op: 'p', x: Math.round(me.x), y: Math.round(me.y) });
+      updateBars();
+    }
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+ArcadeWS.init('turf', {
+  onWelcome: () => maybeStart(),
+  onRoom: () => maybeStart(),
+  onRematchGo: () => resetGame(),
+  onAbort: () => { running = false; over = true; clearInterval(clockInt); },
+  onMove: (msg) => {
+    if (msg.op === 'go') {
+      running = true;
+      updateStatus();
+    } else if (msg.op === 'tk') {
+      timeLeft = msg.s;
+      document.getElementById('timer-lbl').textContent = `${timeLeft}s`;
+      if (timeLeft <= 5 && timeLeft > 0) SFX.beep(3);
+    } else if (msg.op === 'p') {
+      const who = msg.from === 'P1' ? 1 : 2;
+      const pt = who === 1 ? p1 : p2;
+      pt.x = msg.x; pt.y = msg.y;
+      if (stampBrush(pt.x, pt.y, who)) updateBars();
+    } else if (msg.op === 'end') {
+      finishGame({ p1p: msg.p1p, p2p: msg.p2p });
+    }
+  }
+});
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
